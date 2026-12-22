@@ -29,6 +29,15 @@ def verify(job, video):
             raise ValueError("File changed")
 
 
+def reserve_wake(timestamp):
+    """Supabase needs just a minute to wake Railway, never the script or decision."""
+    key = os.environ["SUPABASE_SERVICE_KEY"]
+    url = os.environ["SUPABASE_URL"].rstrip("/")+"/rest/v1/reel_factory_wakes"
+    response = requests.post(url,json={"slot":timestamp},timeout=15,headers={
+        "apikey":key,"Authorization":"Bearer "+key,"Prefer":"resolution=ignore-duplicates,return=minimal"})
+    response.raise_for_status()
+
+
 def burst_card(job):
     """Caption and inline keyboard for a Creator Circle preview."""
     zone = ZoneInfo("Asia/Kolkata")
@@ -50,7 +59,12 @@ def preview(job, video):
     buttons = [[{"text": label, "callback_data": action + ":" + job["id"]}
                 for action, label in [("approve", "✅ Post to Instagram"), ("reject", "❌ Reject")]]]
     caption = f"🎬 {job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\nReview within 90 minutes."
-    if job["id"].startswith("chintu-"):
+    if job["id"].startswith("script-"):
+        when = datetime.fromtimestamp(job["scheduled_at"], ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y %H:%M")
+        buttons[0][0]["text"] = "✅ Schedule · "+when+" IST"
+        caption = (f"🎬 {when} IST · {job['seconds']:.1f}s · 1080×1920\n\n{job['caption']}\n\n"
+                   "Approve before the slot. Reject or no response skips this video.")
+    elif job["id"].startswith("chintu-"):
         zone = ZoneInfo("Asia/Kolkata")
         by = datetime.fromtimestamp(job["deadline"],zone).strftime("%d %b %H:%M")
         action = "Post now"

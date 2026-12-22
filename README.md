@@ -36,6 +36,18 @@ The export checks all seven masters and creates `data/out/Creator-Circle.zip` wi
 
 With the [Railway deployment](RAILWAY.md), Supabase Cron triggers Studio3D. Send `/reel How do noise-cancelling headphones work?` to your Telegram bot for a custom topic. Approve or reject from your phone. The computer can be powered off. Do not start local n8n while the cloud workflow owns the bot.
 
+### Schedule your own script from Telegram
+
+Send **one message per part** to the private bot. Type `/script` alone for instructions.
+
+```text
+/script 2/7 | tomorrow 5:15 PM | Deadline Panic
+Chintu: Did you finish my assignment?
+Bot: Yes. I put my name on it.
+```
+
+The bot renders the submitted lines with Chintu and Bot, then sends a private preview. Tap **Schedule** before the time on the card. Instagram processing starts at that time. `2/7` labels this video; send separate messages for other parts. [Times, voices and limits](RAILWAY.md#custom-scripts).
+
 Start with **AI Trip Club**: choose a weekend destination, split the budget, map the route, check the facts and make a rainy-day backup. **AI Kitchen** follows in a new market-themed set. Later series include email help, study skills and creative games. `/status` shows the next part. Manual requests are separate from the daily series.
 
 ### Export the launch series locally

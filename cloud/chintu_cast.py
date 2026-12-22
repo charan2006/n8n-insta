@@ -191,9 +191,9 @@ class Duo(Cast):
     def __init__(self):
         Studio3D.__init__(self,1080,1296,CLAY)
 
-    def play(self, part, i, t, u, speaker, level):
+    def play(self, part, i, t, u, speaker, level, acting=None):
         self.begin()
-        mood, gesture = ACTING[part-1][i].split(":")
+        mood, gesture = acting or ACTING[part-1][i].split(":")
         solo = (part==6 and i in (1,2,3)) or (part==7 and i in (1,2,3))
         close = (part,i) in {(1,2),(2,2),(3,2),(4,2),(5,2),(6,3),(7,2)}
         if part==1 and i==4 and u>.49:

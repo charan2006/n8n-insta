@@ -26,7 +26,7 @@ def request(host, endpoint):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "enable", "evening", "burst", "chintu", "disable", "status", "response"))
+    parser.add_argument("action", choices=("check", "enable", "evening", "burst", "chintu", "scripts", "disable", "status", "response"))
     parser.add_argument("--domain")
     parser.add_argument("--id", type=int)
     args = parser.parse_args()
@@ -35,14 +35,28 @@ def main():
             parser.error("Supply the check request ID")
         print(sql(f"select status_code,timed_out from net._http_response where id={args.id}", True))
         return
-    if args.action in ("check", "enable", "evening", "burst", "chintu"):
+    if args.action in ("check", "enable", "evening", "burst", "chintu", "scripts"):
         if not re.fullmatch(r"[a-z0-9-]+\.up\.railway\.app", args.domain or ""):
             parser.error("Supply --domain with the service's Railway hostname")
         if args.action == "check":
             print(sql(request(args.domain, "check-cron")))
             return
         manage.idle()
-        if args.action == "chintu":
+        if args.action == "scripts":
+            # Keep cron local to Postgres while idle. Only a due minute triggers HTTP.
+            print(sql(f"""CREATE TABLE IF NOT EXISTS public.reel_factory_wakes (
+                      slot bigint PRIMARY KEY CHECK (slot % 60 = 0));
+                      ALTER TABLE public.reel_factory_wakes ENABLE ROW LEVEL SECURITY;
+                      REVOKE ALL ON public.reel_factory_wakes FROM PUBLIC, anon, authenticated;
+                      GRANT INSERT, SELECT ON public.reel_factory_wakes TO service_role;
+                      NOTIFY pgrst, 'reload schema';
+                      SELECT cron.schedule('reel-factory-scripts','* * * * *',$job$
+                      DELETE FROM public.reel_factory_wakes WHERE slot < extract(epoch FROM now())-3600;
+                      {request(args.domain,'script-release')}
+                      WHERE EXISTS (SELECT 1 FROM public.reel_factory_wakes
+                         WHERE extract(epoch FROM date_trunc('minute',now()))-slot IN (0,120,300,900))
+                      $job$)"""))
+        elif args.action == "chintu":
             # Only wake for the six scheduled days following the launch.
             from datetime import datetime, timedelta
             from zoneinfo import ZoneInfo
@@ -68,7 +82,7 @@ def main():
                  SELECT cron.schedule('reel-factory-burst','*/5 12-16 * * *',
                  $job${request(args.domain, 'burst-release')}$job$);"""))
     if args.action == "disable":
-        print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening','reel-factory-burst','reel-factory-chintu')"))
+        print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening','reel-factory-burst','reel-factory-chintu','reel-factory-scripts')"))
     print(sql("select jobname,schedule,active from cron.job where jobname like 'reel-factory-%'", True))
 
 

@@ -26,7 +26,7 @@ RATE = 48000
 def take(folder, line, index):
     role, dialogue, _ = line
     voice, rate, pitch = {
-        "chintu": ("hi-IN-MadhurNeural", "+7%", ["+18Hz", "+13Hz", "+25Hz", "+10Hz", "+17Hz", "+12Hz"][index]),
+        "chintu": ("hi-IN-MadhurNeural", "+7%", ["+18Hz", "+13Hz", "+25Hz", "+10Hz", "+17Hz", "+12Hz"][index%6]),
         "teacher": ("hi-IN-SwaraNeural", "-5%", "-13Hz"),
         "bot": ("hi-IN-SwaraNeural", "+4%", "+22Hz"),
     }[role]
@@ -58,15 +58,23 @@ def record(folder, item):
     with ThreadPoolExecutor(3) as pool:
         clips = list(pool.map(lambda pair: take(folder, pair[1], pair[0]), enumerate(item["lines"])))
     lengths = np.array([len(c)/RATE for c in clips])
-    beats = np.array(item["beats"], dtype=float)
-    # Reserve a reaction after every line, especially the slow turn and the closing gag.
-    gaps = np.array([.28, .3, .25, .4, .85, 1.12])
-    tempo = max(1., lengths.sum()/(24.8-gaps.sum()))
+    if "beats" in item:
+        beats = np.array(item["beats"], dtype=float)
+        # Reserve a reaction after every line, especially the slow turn and the closing gag.
+        gaps = np.array([.28, .3, .25, .4, .85, 1.12])
+        limit = 24.8
+    else:
+        gaps = np.full(len(clips), .38)
+        gaps[-1] = 1.25
+        beats = np.maximum(2.5, lengths+gaps)
+        beats[-1] = max(4, beats[-1])
+        limit = 59.8
+    tempo = max(1., lengths.sum()/(limit-gaps.sum()))
     if tempo > 1.23:
         raise ValueError(f"Retake required: {lengths}")
     minimum = lengths/tempo + gaps
     room = np.maximum(0, beats-minimum)
-    beats = minimum + room*min(1, max(0, 24.8-minimum.sum())/max(.01, room.sum()))
+    beats = minimum + room*min(1, max(0, limit-minimum.sum())/max(.01, room.sum()))
     frames = np.round(np.cumsum([0, *beats])*30).astype(int)
     starts = (frames[:-1]/30).tolist()
     seconds = frames[-1]/30

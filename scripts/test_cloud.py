@@ -557,6 +557,79 @@ class ApprovalTest(unittest.TestCase):
             self.assertFalse((server.STATE/(key+".mp4")).exists())
         self.graph.assert_not_called()
 
+    def test_script_part_exact_dialogue_time_and_command_access(self):
+        now = datetime(2026,12,31,22,30,tzinfo=server.IST)
+        text = "/script 2/7 | tomorrow 5:07 pm | AI class\nChintu: हो गया? | Done?\nBot: Yes!"
+        payload = server.scripted.parse(text,now)
+        when = datetime(2027,1,1,17,7,tzinfo=server.IST)
+        self.assertEqual(payload["scheduled_at"],int(when.timestamp()))
+        self.assertEqual(json.loads(payload["script"])["lines"],
+                         [["chintu","हो गया?","Done?"],["bot","Yes!",None]])
+        for wrong in ("today 17:00","2027-02-30 17:07","25:00","tomorrow 12:78 PM"):
+            with self.assertRaises(ValueError):
+                server.scripted.parse(text.replace("tomorrow 5:07 pm",wrong),now)
+        for bad in (text.replace("2/7","8/7"),text.splitlines()[0],text+"\n"+"words "*100):
+            with self.assertRaises(ValueError):
+                server.scripted.parse(bad,now)
+        with patch.object(server,"enqueue") as enqueue:
+            server.webhook({"update_id":1,"message":{"from":{"id":44},"chat":{"id":123},"text":text}})
+            enqueue.assert_not_called()
+
+    def script_offer(self):
+        message = dict(text="/script 1/3 | tomorrow 00:07 | Server crash\nMy server crashed!\nBot: Again?",
+                       chat={"id":123},**{"from":{"id":123}})
+        key = "script-222"
+        def fake_render(job):
+            data = b"exact preview"
+            (server.STATE/(key+".mp4")).write_bytes(data)
+            server.write(key,seconds=13,digest=hashlib.sha256(data).hexdigest(),caption="Sample")
+        def telegram(method, **kwargs):
+            if method=="sendVideo":
+                self.assertIn("00:07 IST",kwargs["caption"])
+                return dict(message_id=501,date=int(time.time()))
+        with patch.object(server,"render",fake_render),patch.object(delivery,"telegram",side_effect=telegram) as send, \
+             patch.object(delivery,"reserve_wake") as wake:
+            for _ in range(2):
+                server.webhook(dict(message=message,update_id=222))
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            job = server.lookup(key)
+            self.assertEqual(job["status"],"offered")
+            self.assertEqual(job["deadline"],job["scheduled_at"])
+            wake.assert_called_once_with(job["scheduled_at"])
+            self.assertEqual(sum(call.args[0]=="sendVideo" for call in send.call_args_list),1)
+        self.assertEqual(server.series_slot()["part"],1)
+        self.assertEqual(server.evening_slot()["part"],1)
+        return job
+
+    def test_script_first_part_is_scheduled_not_immediate(self):
+        job = self.script_offer()
+        key = job["id"]
+        query = {"from":{"id":123},"message":{"chat":{"id":123},"message_id":502},"data":"approve:"+key}
+        self.assertIn("no longer",server.decide(query))
+        query["message"]["message_id"] = 501
+        self.assertIn("scheduled",server.decide(query))
+        server.recover()
+        with patch.object(server.time,"time",return_value=job["scheduled_at"]-1):
+            self.assertEqual(server.timed_release("script-%")[0],200)
+            self.graph.assert_not_called()
+        with patch.object(server.time,"time",return_value=job["scheduled_at"]):
+            self.assertEqual(server.chintu_release()[0],200)
+            self.assertEqual(server.timed_release("script-%")[0],202)
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.timed_release("script-%")[0],200)
+            self.assertEqual(server.lookup(key)["status"],"posted")
+            self.assertEqual(self.graph.call_count,4)
+
+    def test_script_deadline_never_approves_on_late_callback(self):
+        job = self.script_offer()
+        with patch.object(server.time,"time",return_value=job["scheduled_at"]):
+            self.assertIn("no longer",server.decide_timed(job["id"],"approve",501))
+            server.timed_release("script-%")
+            self.assertEqual(server.lookup(job["id"])["status"],"expired")
+            self.graph.assert_not_called()
+
     def test_morning_and_evening_tracks_run_in_parallel_each_day(self):
         first=datetime(2026,12,23,8,0,tzinfo=server.IST)
         for i in range(12):

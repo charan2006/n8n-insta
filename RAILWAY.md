@@ -4,6 +4,22 @@
 
 Open the private Telegram bot. **08:00 IST** starts the morning show. The evening show renders at **18:30 IST** and releases approved videos at **19:00 IST**. Instagram processing takes additional time. Tap **Post to Instagram** or **Post now instead** to publish the exact reviewed file immediately. A dated approval schedules it. **Reject** or no decision within 90 minutes prevents publication of that preview. If a publish result is uncertain, check Instagram before submitting the topic again.
 
+### Custom scripts
+
+Send `/script PART | WHEN | TITLE` on the first line of a Telegram message, then the exact spoken script below it. For example:
+
+```text
+/script 3/7 | tomorrow 17:07 | The Deadline
+Chintu: बॉट, असाइनमेंट हो गया? | Bot, is my assignment ready?
+Bot: Yes. I also submitted it under my name.
+Chintu: My deadline is in five minutes!
+```
+
+- One video per message. `3` and `3/7` are both valid. Each submission has its own review card. Telegram retries of the same update are deduplicated.
+- Use `today`, `tomorrow` or `YYYY-MM-DD` followed by a time in IST. A time alone means today. Allow enough time for rendering, queuing and review. The card expires at the selected time. Even Part 1 waits for its specified time. **Schedule** approves the reviewed file; rejection or no response skips it.
+- Provide an English title (55 characters max) and up to 90 spoken words in 14 short lines. Long narration is split at word boundaries. Plain lines use Chintu's voice. Optional `Chintu:`, `Bot:` and `Teacher:` labels direct the cast. Hindi in Devanagari gets automatic English subtitles unless supplied after `|`. English uses the submitted wording. The video runs to the dialogue length, up to 60 seconds.
+- The worker stores the script and release time on its persistent volume. It registers just the Unix minute in the service-only Supabase `reel_factory_wakes` table before sending the preview. Run `python3 scripts/cloud_schedule.py scripts --domain "$HOST"` once to install the table and `reel-factory-scripts` job. The database checks locally each minute; `/script-release` wakes Railway only at reserved times and 2, 5 and 15 minutes later. The worker checks approval, time and file hash. Expired jobs cannot enter the publication queue.
+
 ### Evening series
 
 AI Day Rescue turns a spoken list of errands into a timed plan, adapts to a delay, asks for help and protects a surprise. The visual reference was [this Reel](https://www.instagram.com/reel/DhHsGgqptzX/): grid paper, kinetic typography, animated corrections and a presenter who changes poses. The story, voice, artwork and score are original.

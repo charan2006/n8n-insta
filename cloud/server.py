@@ -24,6 +24,7 @@ import advance
 import evenings
 import burst
 import chintu
+import scripted
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -59,13 +60,23 @@ def qc(folder, job=None):
     video = folder / "short.mp4"
     meta = json.loads((folder / "metadata.json").read_text())
     subtitles=(folder / "captions.srt").read_text()
-    series=bool(job and job.get("part"))
+    custom = bool(job and job.get("script"))
+    series=bool(job and job.get("part") and not custom)
     if series and (meta.get("part")!=job["part"] or meta.get("series")!=episodes.concept(job["series_no"])[0]
                    or not subtitles.strip()):
         raise ValueError("Series caption or continuity check failed")
     if not (meta["animation_engine"]=="Studio3D" and meta["voice"].startswith("edge:hi-IN-")
             and meta["caption_language"]=="en" and not re.search("[\u0900-\u097f]",subtitles)):
         raise ValueError("Language or rendering engine")
+    if custom:
+        requested = json.loads(job["script"])
+        actual = meta["script"]
+        if (meta["part"]!=job["part"] or actual["part"]!=requested["part"]
+                or actual["title"]!=requested["title"] or not subtitles.strip()
+                or [line[:2] for line in actual["lines"]]!=[line[:2] for line in requested["lines"]]
+                or [c.splitlines()[-1] for c in subtitles.strip().split("\n\n")]!=[line[2] for line in actual["lines"]]):
+            raise ValueError("Script or part mismatch")
+        return inspect_video(video,meta["description"],True,duration_range=(3,60))
     return inspect_video(video,meta["description"],series)
 
 
@@ -97,7 +108,7 @@ def inspect_video(video,text,series, *, duration_range=(15,20.08)):
 
 def render(job):
     key = job["id"]
-    if job.get("part"):
+    if job.get("part") and not job.get("script"):
         with database() as db:
             row = db.execute("SELECT script FROM series WHERE number=?", (job["series_no"],)).fetchone()
         if row:
@@ -142,8 +153,8 @@ def process(key):
     try:
         job = lookup(key)
         if job["status"] == "approved" and LIVE:
-            if key.startswith("chintu-"):
-                if not chintu_window(job, int(time.time())):
+            if key.startswith(("chintu-","script-")):
+                if not release_window(job, int(time.time())):
                     write(key, status="expired")
                     return
             elif key.startswith(("evening-","early-")):
@@ -158,13 +169,24 @@ def process(key):
                 write(key, stage="instagram")
             delivery.publish(job, STATE / f"{key}.mp4", write)
             return
+        if job.get("script") and time.time()>=job["scheduled_at"]:
+            write(key,status="expired")
+            delivery.notify("Missed the slot before rendering. Send a later time: "+job["topic"])
+            return
         if job["status"] != "tested":
             render(job)
         if LIVE and not key.startswith("sample-"):
+            if job.get("script"):
+                if time.time()>=job["scheduled_at"]:
+                    write(key,status="expired")
+                    delivery.notify("Render missed its review window. Send a later time: "+job["topic"])
+                    return
+                write(key, stage="schedule")
+                delivery.reserve_wake(job["scheduled_at"])
             write(key, stage="preview")
             msg = delivery.preview(lookup(key), STATE / f"{key}.mp4")
-            write(key, status="offered" if key.startswith("evening-") else "waiting",
-                  message=msg["message_id"], deadline=msg["date"] + 5400)
+            write(key, status="offered" if key.startswith(("evening-","script-")) else "waiting",
+                  message=msg["message_id"], deadline=job["scheduled_at"] if job.get("script") else msg["date"] + 5400)
         else:
             write(key, status="tested")
     except Exception as exc:
@@ -197,11 +219,12 @@ def dispatch():
             if db.execute("SELECT 1 FROM jobs WHERE status IN ('approved','publishing')").fetchone():
                 return
             job = db.execute("""SELECT id,part,status FROM jobs WHERE status IN ('queued','ready')
+                                AND (id LIKE 'script-%' OR
+                                 (status='ready' AND (id LIKE 'early-%' OR id LIKE 'evening-%'
+                                  OR id LIKE 'burst-%' OR id LIKE 'chintu-%'))
+                                 OR NOT EXISTS(SELECT 1 FROM jobs WHERE status='waiting'))
                                 ORDER BY status='ready' DESC,created,rowid LIMIT 1""").fetchone()
             if not job:
-                return
-            if (not (job["status"]=="ready" and job["id"].startswith(("early-","evening-","burst-","chintu-")))
-                    and db.execute("SELECT 1 FROM jobs WHERE status='waiting'").fetchone()):
                 return
             key = job["id"]
             if job["status"] == "ready":
@@ -241,9 +264,9 @@ def enqueue(key, data):
                 return 409, {"error": "busy"}
             for row in db.execute("SELECT id FROM jobs WHERE status='tested'"):
                 (STATE / f"{row['id']}.mp4").unlink(missing_ok=True)
-        db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part)
-                   VALUES(?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
-                                                  data.get("series_no"), data.get("part")))
+        db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part,script,scheduled_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
+                         data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at")))
     dispatch()
     return 202, {"id": key}
 
@@ -297,7 +320,7 @@ def expire():
         now = int(time.time())
         rows = db.execute("""UPDATE jobs SET status='expired'
                             WHERE (status IN ('waiting','offered') AND deadline<=?)
-                            OR (id LIKE 'chintu-%' AND status IN ('scheduled','ready')
+                            OR ((id LIKE 'chintu-%' OR id LIKE 'script-%') AND status IN ('scheduled','ready')
                                 AND COALESCE(scheduled_at+3600,deadline)<=?) RETURNING id""",
                           (now,now)).fetchall()
     for row in rows:
@@ -514,45 +537,49 @@ def offer_master(key,part,digest,stream,size,now,scheduled):
         dispatch()
 
 
-def chintu_window(job, timestamp):
-    if job["part"]==1:
+def release_window(job, timestamp):
+    if job["id"].startswith("chintu-") and job["part"]==1:
         return job["scheduled_at"] is None and timestamp<job["deadline"]
     slot = job["scheduled_at"]
     return slot is not None and slot<=timestamp<slot+3600
 
 
-def decide_chintu(key, action, message):
+def decide_timed(key, action, message):
     if action not in ("approve","reject"):
         return "Unknown action"
     with database() as db:
         row = db.execute("""UPDATE jobs SET decision=?,
                          status=CASE WHEN ?='reject' THEN 'rejected'
-                                     WHEN part=1 THEN 'ready' ELSE 'scheduled' END
-                         WHERE id=? AND stage='chintu' AND status='offered' AND message=? AND deadline>?
+                                     WHEN id='chintu-s1-p1' THEN 'ready' ELSE 'scheduled' END
+                         WHERE id=? AND status='offered' AND message=? AND deadline>?
                          RETURNING part,scheduled_at""",
                          (action,action,key,message,int(time.time()))).fetchone()
     if not row:
         return "This preview is no longer active"
-    prefix = f"Chintu & Bot · Ep {row['part']} "
+    prefix = ("Script · Part " if key.startswith("script-") else "Chintu & Bot · Ep ")+str(row["part"])+" "
     if action=="reject":
         (STATE/(key+".mp4")).unlink(missing_ok=True)
         return prefix+"rejected. Nothing will be posted."
-    if row["part"]==1:
+    if key=="chintu-s1-p1":
         dispatch()
         return prefix+"approved for immediate publication."
-    date = datetime.fromtimestamp(row["scheduled_at"],IST).strftime("%d %b")
-    return prefix+f"scheduled for {date}, 5 PM IST."
+    date = datetime.fromtimestamp(row["scheduled_at"],IST).strftime("%d %b, %H:%M")
+    return prefix+f"scheduled for {date} IST."
+
+
+def timed_release(pattern):
+    now = int(time.time())
+    with database() as db:
+        rows = db.execute("""UPDATE jobs SET status='ready' WHERE id LIKE ?
+                          AND decision='approve' AND message IS NOT NULL
+                          AND status IN ('scheduled','ready') AND scheduled_at<=? AND scheduled_at>?
+                          RETURNING id""",(pattern,now,now-3600)).fetchall()
+    dispatch()
+    return (202,dict(rows[0])) if rows else (200,{})
 
 
 def chintu_release():
-    now = int(time.time())
-    with database() as db:
-        rows = db.execute("""UPDATE jobs SET status='ready' WHERE id LIKE 'chintu-s1-p%'
-                          AND part BETWEEN 2 AND 7 AND decision='approve' AND message IS NOT NULL
-                          AND status IN ('scheduled','ready') AND scheduled_at<=? AND scheduled_at>?
-                          RETURNING id""",(now,now-3600)).fetchall()
-    dispatch()
-    return (202,dict(rows[0])) if rows else (200,{})
+    return timed_release("chintu-s1-p%")
 
 
 def decide_burst(key, action, message, now=None):
@@ -704,8 +731,8 @@ def decide(query):
     if str(query["from"]["id"]) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return "Unauthorized"
     action, _, key = query.get("data", "").partition(":")
-    if key.startswith("chintu-"):
-        return decide_chintu(key,action,msg.get("message_id"))
+    if key.startswith(("chintu-","script-")):
+        return decide_timed(key,action,msg.get("message_id"))
     if action in ("burstall","burstskip"):
         return burst_all(key,"approve" if action=="burstall" else "reject")
     if key.startswith("burst-"):
@@ -760,7 +787,7 @@ def webhook(data):
                 msg = query["message"]
                 delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
                                   caption=msg.get("caption","").split("\n\nReview within")[0]+"\n\n"+result)
-            elif result.startswith(("Burst","Chintu & Bot")):
+            elif result.startswith(("Burst","Chintu & Bot","Script ·")):
                 msg = query["message"]
                 if msg.get("caption") is not None:
                     delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
@@ -799,12 +826,25 @@ def webhook(data):
             when = row["id"][-10:]+" 7 PM · " if row["id"].startswith(("early-","evening-")) else ""
             if row["id"].startswith("burst-") and row["scheduled_at"]:
                 when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%I:%M %p").lstrip("0")+" IST · "
-            if row["id"].startswith("chintu-") and row["scheduled_at"]:
-                when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%d %b 5 PM IST · ")
+            if row["id"].startswith(("chintu-","script-")) and row["scheduled_at"]:
+                when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%d %b %H:%M IST · ")
             lines.append(f"{when}{status} · {row['topic'][:72]}" + ("\n" + row["permalink"] if row["permalink"] else ""))
         nxt = series_slot()
         pm = evening_slot()
         delivery.notify(f"8 AM IST · {nxt['name']} {nxt['part']}/5\n7 PM IST · {pm['name']} {pm['part']}/5\n\n" + "\n\n".join(lines))
+    elif text=="/script":
+        delivery.notify(scripted.HELP)
+    elif text.startswith("/script "):
+        try:
+            params = scripted.parse(text,datetime.now(IST))
+            key = f"script-{int(data['update_id'])}"
+            code, _ = enqueue(key, params)
+        except ValueError as exc:
+            delivery.notify(str(exc)+"\n\n"+scripted.HELP)
+            return
+        if code==202:
+            slot = datetime.fromtimestamp(params["scheduled_at"],IST).strftime("%d %b %Y, %H:%M")
+            delivery.notify(f"Queued {params['topic']} for {slot} IST. Approve the video before then to publish.")
     elif text.startswith("/reel ") and 1 <= len(text[6:].strip()) <= 600:
         parts = [p.strip() for p in text[6:].split("|")]
         params = {"topic": parts[0]}
@@ -823,7 +863,8 @@ def webhook(data):
         if code == 202:
             delivery.notify("Topic queued. A preview will follow when your Reel is ready.")
     elif text.startswith("/"):
-        delivery.notify("Use /status to see recent Reels. Send a topic in Hindi or English:\n"
+        delivery.notify("Use /status to see recent Reels. Use /script to schedule your own script and part.\n"
+                        "Send a topic in Hindi or English:\n"
                         "/reel How does Wi-Fi work?\nOptional: | 30 | explainer | swara")
 
 
@@ -851,7 +892,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/telegram" and LIVE:
                 expected = os.environ["WEBHOOK_TOKEN"]
                 token = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            if self.path in ("/daily", "/evening", "/expire", "/burst-release", "/chintu-release", "/check-cron"):
+            if self.path in ("/daily", "/evening", "/expire", "/burst-release", "/chintu-release",
+                             "/script-release", "/check-cron"):
                 expected = "Bearer " + os.environ["CRON_TOKEN"]
             if not hmac.compare_digest(token.encode(), expected.encode()):
                 return self.reply(403, {})
@@ -909,6 +951,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(*burst_release())
             if LIVE and self.path == "/chintu-release":
                 return self.reply(*chintu_release())
+            if LIVE and self.path == "/script-release":
+                return self.reply(*timed_release("script-%"))
             if LIVE and self.path == "/expire":
                 dispatch()
                 return self.reply(200, {})
@@ -942,6 +986,8 @@ def recover():
         for name in ("series_no","part","scheduled_at"):
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+        if "script" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN script TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS series(number INTEGER PRIMARY KEY, script TEXT NOT NULL)")
         advance.setup(db)
         interrupted = db.execute("UPDATE jobs SET status='interrupted' WHERE status='rendering' RETURNING id").fetchall()

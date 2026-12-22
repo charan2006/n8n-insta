@@ -26,6 +26,11 @@ def main():
             print(f"progress:{round((percent-72)*5)}", flush=True)
             reported = time.monotonic()
 
+    if job.get("script"):
+        from scripted_render import produce
+        produce(job, settings, progress)
+        return
+
     if job.get("part"):
         from episodes import write_series, validate
         from series_render import produce
