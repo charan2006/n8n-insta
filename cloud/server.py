@@ -1,0 +1,706 @@
+"""Single-replica Railway worker. State survives idle sleep and redeploys on /state."""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import delivery
+import episodes
+import advance
+import evenings
+
+HERE = Path(__file__).resolve().parent
+STATE = Path(os.getenv("REEL_STATE", "/state"))
+LIVE = os.getenv("REEL_MODE") == "live"
+IST = ZoneInfo("Asia/Kolkata")
+LOCK = threading.Lock()
+
+
+@contextmanager
+def database():
+    db = sqlite3.connect(STATE / "jobs.sqlite", timeout=15)
+    db.row_factory = sqlite3.Row
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def write(key, **changes):
+    with database() as db:
+        cols = ", ".join(f"{name}=?" for name in changes)
+        db.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*changes.values(), key))
+
+
+def lookup(key):
+    with database() as db:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+        return dict(row) if row else {}
+
+
+def qc(folder, job=None):
+    video = folder / "short.mp4"
+    meta = json.loads((folder / "metadata.json").read_text())
+    subtitles=(folder / "captions.srt").read_text()
+    series=bool(job and job.get("part"))
+    if series and (meta.get("part")!=job["part"] or meta.get("series")!=episodes.concept(job["series_no"])[0]
+                   or not subtitles.strip()):
+        raise ValueError("Series caption or continuity check failed")
+    if not (meta["animation_engine"]=="Studio3D" and meta["voice"].startswith("edge:hi-IN-")
+            and meta["caption_language"]=="en" and not re.search("[\u0900-\u097f]",subtitles)):
+        raise ValueError("Language or rendering engine")
+    return inspect_video(video,meta["description"],series)
+
+
+def inspect_video(video,text,series):
+    probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-of", "json",
+                                               "-show_format", "-show_streams", str(video)]))
+    v, a = probe["streams"]
+    with video.open("rb") as stream:
+        header = stream.read(65536)
+        stream.seek(0)
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    seconds = float(probe["format"]["duration"])
+    if series and (not 15<=seconds<=20 or abs(float(a["duration"])-float(v["duration"]))>.08):
+        raise ValueError("Series duration check failed")
+    if not (v["codec_name"] == "h264" and v["width"] == 1080 and v["height"] == 1920
+            and v["pix_fmt"] == "yuv420p" and v["r_frame_rate"] == "30/1"
+            and a["codec_name"] == "aac" and int(a["sample_rate"]) == 48000
+            and b"moov" in header and 3 <= seconds <= 900 and video.stat().st_size < 50_000_000):
+        raise ValueError("QC")
+    tags = list(dict.fromkeys(x for x in re.findall(r"#[a-zA-Z0-9_]+", text) if x.lower() != "#shorts"))[:5]
+    body = re.sub(r"#\S+", "", text).strip()[:750]
+    if re.search("[\u0900-\u097f]", body) or not re.search("[A-Za-z]", body):
+        raise ValueError("Caption")
+    return dict(digest=digest, seconds=seconds, bytes=video.stat().st_size,
+                caption=body + "\n\n" + " ".join(tags or ["#Tech", "#Reels"]))
+
+
+def render(job):
+    key = job["id"]
+    if job.get("part"):
+        with database() as db:
+            row = db.execute("SELECT script FROM series WHERE number=?", (job["series_no"],)).fetchone()
+        if row:
+            job["parts"] = json.loads(row["script"])
+    allowed = {"PATH", "HOME", "LANG", "EGL_PLATFORM", "LIBGL_ALWAYS_SOFTWARE", "GEMINI_API_KEY",
+               "GEMINI_FALLBACK_MODEL", "LLM_MODEL", "LLM_PROVIDER", "STUDIO3D_LOW_MEMORY",
+               "OPENBLAS_NUM_THREADS", "LP_NUM_THREADS", "MALLOC_ARENA_MAX", "VISUAL_SOURCES",
+               "ANIMATION_ENGINE", "ASPECT", "FPS", "LANGUAGE", "CAPTION_LANGUAGE", "CAPTION_MAX_WORDS",
+               "TTS_ENGINE", "SCRIPT_REVIEW", "SEO_KEYWORDS", "UPLOAD", "SOUND_EFFECTS", "WATERMARK"}
+    env = {k: v for k, v in os.environ.items() if k in allowed}
+    with tempfile.TemporaryDirectory() as tmp:
+        with subprocess.Popen([sys.executable, str(HERE / "generate.py")], cwd=tmp, env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True) as proc:
+            proc.stdin.write(json.dumps(job))
+            proc.stdin.close()
+            timer = threading.Timer(2700, proc.kill)
+            timer.start()
+            try:
+                for line in proc.stdout:
+                    if line.strip()=="planned" and job.get("part"):
+                        plan = episodes.validate(json.loads((Path(tmp)/"parts.json").read_text()))
+                        with database() as db:
+                            db.execute("INSERT OR IGNORE INTO series(number,script) VALUES(?,?)",
+                                       (job["series_no"],json.dumps(plan,ensure_ascii=False)))
+                        write(key, stage="planned")
+                    elif re.fullmatch("[a-z]+", line.strip()):
+                        write(key, stage=line.strip())
+                    elif LIVE and not key.startswith("sample-") and line.startswith("progress:"):
+                        delivery.notify(f"🎥 Rendering your Reel: {line.strip().split(':')[1]}%")
+                if proc.wait():
+                    raise RuntimeError("Render failed")
+            finally:
+                timer.cancel()
+        folder = Path(tmp)
+        result = qc(folder, job)
+        shutil.copyfile(folder / "short.mp4", STATE / f"{key}.mp4")
+        write(key, **result, stage="qc", finished=int(time.time()))
+
+
+def process(key):
+    try:
+        job = lookup(key)
+        if job["status"] == "approved" and LIVE:
+            if key.startswith(("evening-","early-")):
+                now = datetime.now(IST)
+                if key[-10:]!=now.date().isoformat() or (now.hour<19 and job["stage"]!="immediate"):
+                    raise ValueError("Outside approved evening")
+            elif job["stage"] == "advance":
+                now = datetime.now(IST)
+                if now.hour < 8 or key != "daily-"+now.date().isoformat():
+                    raise ValueError("Outside approved day")
+            else:
+                write(key, stage="instagram")
+            delivery.publish(job, STATE / f"{key}.mp4", write)
+            return
+        if job["status"] != "tested":
+            render(job)
+        if LIVE and not key.startswith("sample-"):
+            write(key, stage="preview")
+            msg = delivery.preview(lookup(key), STATE / f"{key}.mp4")
+            write(key, status="offered" if key.startswith("evening-") else "waiting",
+                  message=msg["message_id"], deadline=msg["date"] + 5400)
+        else:
+            write(key, status="tested")
+    except Exception as exc:
+        print("job error", key, type(exc).__name__)
+        status = lookup(key)["status"]
+        if status == "publishing":
+            write(key, status="uncertain")
+            delivery.notify("Check Instagram before retrying. Publish result unknown: " + key)
+        elif status != "posted":
+            write(key, status="failed", finished=int(time.time()))
+            if LIVE and not key.startswith("sample-"):
+                delivery.notify("Reel failed at " + (lookup(key)["stage"] or "start") + ": " + key)
+    finally:
+        try:
+            if lookup(key)["status"] in ("posted", "failed", "rejected", "expired"):
+                (STATE / f"{key}.mp4").unlink(missing_ok=True)
+        finally:
+            LOCK.release()
+        if LIVE:
+            dispatch()
+
+
+def dispatch():
+    if not LOCK.acquire(blocking=False):
+        return
+    started = False
+    try:
+        expire()
+        with database() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE status IN ('approved','publishing')").fetchone():
+                return
+            job = db.execute("""SELECT id,part,status FROM jobs WHERE status IN ('queued','ready')
+                                ORDER BY status='ready' DESC,created,rowid LIMIT 1""").fetchone()
+            if not job:
+                return
+            if (not (job["status"]=="ready" and job["id"].startswith(("early-","evening-")))
+                    and db.execute("SELECT 1 FROM jobs WHERE status='waiting'").fetchone()):
+                return
+            key = job["id"]
+            if job["status"] == "ready":
+                db.execute("UPDATE jobs SET status='approved' WHERE id=?", (key,))
+            elif job["part"] and key.startswith("daily-"):
+                # A previous queued day may have failed since this date was reserved.
+                # Only delivered previews determine the next script at render time.
+                slot = series_slot(include_pending=False)
+                db.execute("UPDATE jobs SET series_no=?,part=?,topic=? WHERE id=?",
+                           (slot["series_no"],slot["part"],episode_title(slot),key))
+            if job["status"] == "queued":
+                db.execute("UPDATE jobs SET status='rendering' WHERE id=?", (key,))
+        threading.Thread(target=process, args=(key,), daemon=True).start()
+        started = True
+    finally:
+        if not started:
+            LOCK.release()
+
+
+def enqueue(key, data):
+    topic = data["topic"].strip()
+    if not 1 <= len(topic) <= 600:
+        raise ValueError("Invalid topic")
+    duration = min(60, max(15, int(data.get("duration", 30))))
+    style = data.get("style", "explainer")
+    voice = data.get("voice", "hi-IN-MadhurNeural")
+    if style not in ("explainer", "facts", "story", "listicle", "myth", "quiz", "motivational"):
+        raise ValueError("Invalid style")
+    if voice not in ("hi-IN-MadhurNeural", "hi-IN-SwaraNeural"):
+        raise ValueError("Invalid voice")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM jobs WHERE id=?", (key,)).fetchone():
+            return 200, {"id": key, "duplicate": True}
+        if not LIVE:
+            if LOCK.locked():
+                return 409, {"error": "busy"}
+            for row in db.execute("SELECT id FROM jobs WHERE status='tested'"):
+                (STATE / f"{row['id']}.mp4").unlink(missing_ok=True)
+        db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part)
+                   VALUES(?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
+                                                  data.get("series_no"), data.get("part")))
+    dispatch()
+    return 202, {"id": key}
+
+
+def review_test(key):
+    # Send a previously checked staging render through the same approval gate as a daily job.
+    if not LOCK.acquire(blocking=False):
+        return 409, {}
+    dispatched = False
+    try:
+        job = lookup(key)
+        if not key.startswith("test-") or not job or job["status"] != "tested" or job["message"] or not (STATE / f"{key}.mp4").exists():
+            return 409, {}
+        with database() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE status IN ('waiting','approved','publishing')").fetchone():
+                return 409, {}
+        threading.Thread(target=process, args=(key,), daemon=True).start()
+        dispatched = True
+        return 202, {"id": key}
+    finally:
+        if not dispatched:
+            LOCK.release()
+
+
+def series_sample():
+    """Only render the launch episode, privately, without consuming a scheduled slot."""
+    if not LOCK.acquire(blocking=False):
+        return 409, {"error":"busy"}
+    started = False
+    try:
+        key = "sample-trip-1"
+        with database() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE status IN ('waiting','approved','publishing')").fetchone():
+                return 409, {"error":"busy"}
+            if lookup(key):
+                return 200, {"id":key, "duplicate":True}
+            db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part)
+                       VALUES(?,?,?,?,?,?,?,?,?)""", (key,"AI Trip Club · Render test",18,"hi-IN-MadhurNeural",
+                                                    "explainer","rendering",int(time.time()),0,1))
+        threading.Thread(target=process,args=(key,),daemon=True).start()
+        started = True
+        return 202, {"id":key}
+    finally:
+        if not started:
+            LOCK.release()
+
+
+def expire():
+    with database() as db:
+        advance.expire(db,STATE)
+        rows = db.execute("UPDATE jobs SET status='expired' WHERE status IN ('waiting','offered') AND deadline<=? RETURNING id",
+                          (int(time.time()),)).fetchall()
+    for row in rows:
+        (STATE / (row["id"] + ".mp4")).unlink(missing_ok=True)
+        if LIVE and not row["id"].startswith("early-"):
+            delivery.notify("Approval expired. Nothing posted: " + row["id"])
+
+
+def series_slot(include_pending=True):
+    # Failed renders do not consume a part; reviews, including rejected ones, do.
+    with database() as db:
+        n = db.execute("""SELECT COUNT(*) FROM jobs WHERE part IS NOT NULL AND id LIKE 'daily-%'
+                          AND (message IS NOT NULL OR (? AND status IN ('queued','rendering')))""",
+                       (include_pending,)).fetchone()[0]
+    number, offset = divmod(n,5)
+    name, theme, _ = episodes.concept(number)
+    return {"series_no":number,"part":offset+1,"name":name,"theme":theme}
+
+
+def episode_title(slot):
+    return f"{slot['name']} · Part {slot['part']}/5"
+
+
+def evening_slot(now=None):
+    today=(now or datetime.now(IST)).date().isoformat()
+    with database() as db:
+        n=db.execute("""SELECT COALESCE(MAX((-series_no-1)*5+part),0) FROM jobs
+            WHERE series_no<0 AND substr(id,-10)<=? AND
+            ((id LIKE 'early-%' AND decision IS NOT NULL) OR
+             (id LIKE 'evening-%' AND (message IS NOT NULL OR status IN ('queued','rendering'))))""",
+                     (today,)).fetchone()[0]
+    number,offset=divmod(n,5)
+    number=-1-number
+    name,theme,_=episodes.concept(number)
+    return dict(series_no=number,part=offset+1,name=name,theme=theme)
+
+
+def evening(now=None):
+    """18:30 IST preview, 19:00 release. Both wakes have duplicate-safe retries."""
+    now=now or datetime.now(IST)
+    if (now.hour,now.minute)<(18,30):
+        return 200,{"early":True}
+    day=now.date().isoformat()
+    key="evening-"+day
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("""SELECT id,status FROM jobs WHERE id=? OR
+                       (id=? AND (decision IS NOT NULL OR (status='offered' AND deadline>?)))""",
+                       (key,"early-"+day,int(now.timestamp()))).fetchone()
+        if row:
+            if now.hour<19 or row["status"] not in ("scheduled","ready"):
+                return 200,{"id":row["id"],"duplicate":True}
+            if row["status"]=="scheduled":
+                db.execute("UPDATE jobs SET status='ready' WHERE id=? AND decision='approve'",(row["id"],))
+    if row:
+        dispatch()
+        return 202,{"id":row["id"]}
+    slot=evening_slot(now)
+    return enqueue(key,dict(slot,topic=episode_title(slot),duration=18))
+
+
+def evening_preview(part, day, digest, stream, size):
+    """Stage a locally QC'd launch master privately. Never import any approval."""
+    now=datetime.now(IST)
+    if (not 1<=part<=5 or day!=(now.date()+timedelta(days=part-1)).isoformat()
+            or (now.hour,now.minute)>=(18,30) or not 0<size<20_000_000):
+        return 400,{}
+    key="early-"+day
+    if not LOCK.acquire(blocking=False):
+        return 409,{"error":"busy"}
+    video=STATE/(key+".mp4")
+    try:
+        if lookup(key):
+            return 200,{"id":key,"duplicate":True}
+        if lookup("evening-"+day):
+            return 409,{}
+        with tempfile.TemporaryDirectory() as td:
+            src=Path(td)/"master.mp4"
+            with src.open("wb") as dst:
+                while size:
+                    chunk=stream.read(min(131072,size))
+                    if not chunk:
+                        raise ValueError("Incomplete upload")
+                    dst.write(chunk)
+                    size-=len(chunk)
+            delivery.verify({"digest":digest},src)
+            item=evenings.RESCUE[part-1]
+            title=episodes.concept(-1)[0]
+            result=inspect_video(src,episodes.caption(title,part,item),True)
+            shutil.copyfile(src,video)
+        msg=delivery.preview(dict(result,id=key),video)
+        with database() as db:
+            db.execute("""INSERT INTO jobs(id,topic,series_no,part,status,created,stage,caption,digest,
+                        bytes,seconds,message,deadline) VALUES(?,?,-1,?,'offered',?,'preview',?,?,?,?,?,?)""",
+                       (key,episode_title({"name":title,"part":part}),part,int(now.timestamp()),
+                        result["caption"],digest,result["bytes"],result["seconds"],msg["message_id"],msg["date"]+5400))
+        return 201,{"id":key,"message":msg["message_id"],"buttons":bool(msg.get("reply_markup"))}
+    finally:
+        LOCK.release()
+        dispatch()
+
+
+def decide_evening(key,action,message,now=None):
+    now=now or datetime.now(IST)
+    day=key[-10:]
+    today=now.date().isoformat()
+    if action not in ("approve","reject","now") or day<today or (
+            action=="now" and (day!=today or not key.startswith("early-"))):
+        return "Invalid evening action"
+    immediate=action=="now" or (day==today and now.hour>=19)
+    status="rejected" if action=="reject" else "ready" if immediate else "scheduled"
+    with database() as db:
+        claimed=db.execute("""UPDATE jobs SET decision=?,status=?,stage=?
+                           WHERE id=? AND status='offered' AND message=? AND deadline>?
+                           RETURNING part""",("reject" if action=="reject" else "approve",status,
+                           "immediate" if action=="now" else "evening",key,message,int(now.timestamp()))).fetchone()
+    if not claimed:
+        return "This preview is no longer active"
+    if status=="rejected":
+        (STATE/(key+".mp4")).unlink(missing_ok=True)
+        return "Evening Reel rejected. Nothing will be posted."
+    if immediate:
+        dispatch()
+        return "Evening Reel approved. Publishing now."
+    return f"Evening Reel scheduled for {day} at 7 PM IST."
+
+
+def daily(now=None):
+    now = now or datetime.now(IST)
+    if now.hour < 8:
+        return 200, {"early": True}
+    day = now.date().isoformat()
+    key = "daily-" + day
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM jobs WHERE id=?", (key,)).fetchone():
+            return 200, {"id":key,"duplicate":True}
+        slot = db.execute("SELECT day,claimed FROM advance WHERE run_day=?",(day,)).fetchone()
+        if slot and slot["claimed"]:
+            return 200, {"day":day,"already_moved":True}
+        claimed = slot and advance.claim(db,STATE,slot["day"],now)
+    if claimed:
+        advance.media(STATE,slot["day"]).unlink(missing_ok=True)
+        dispatch()
+        return 202, {"id":key}
+    slot = series_slot()
+    return enqueue(key, dict(slot,topic=episode_title(slot),duration=18))
+
+
+def move_to_today(data, now=None):
+    """Operator-requested move of one already approved Reel, keeping later dates fixed."""
+    now = now or datetime.now(IST)
+    today = now.date().isoformat()
+    day = (now.date()+timedelta(days=1)).isoformat()
+    key = "daily-"+today
+    if not LIVE or now.hour < 8 or data["day"] != day:
+        return 409, {"error":"Wrong publication window"}
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT * FROM advance WHERE run_day=? AND message=? AND digest=?
+                            AND status='scheduled' AND claimed=0""",
+                         (day,data["message"],data["digest"])).fetchone()
+        if not row:
+            return 409, {"error":"No matching approved reservation"}
+        if (db.execute("SELECT 1 FROM advance WHERE run_day=?", (today,)).fetchone() or
+                db.execute("""SELECT 1 FROM jobs WHERE id=? OR status IN
+                           ('waiting','rendering','approved','publishing','ready','queued')""",(key,)).fetchone()):
+            return 409, {"error":"Today is occupied"}
+        delivery.verify(row,advance.media(STATE,row["day"]))
+        if not advance.claim(db,STATE,row["day"],now):
+            return 409, {"error":"Slot already claimed"}
+    advance.media(STATE,row["day"]).unlink(missing_ok=True)
+    dispatch()
+    return 202, {"id":key,"moved_from":day}
+
+
+def decide(query):
+    msg = query.get("message", {})
+    owner = os.environ["TELEGRAM_CHAT_ID"]
+    if str(query["from"]["id"]) != owner or str(msg.get("chat", {}).get("id")) != owner:
+        return "Unauthorized"
+    action, _, key = query.get("data", "").partition(":")
+    if key.startswith(("early-","evening-")):
+        return decide_evening(key,action,msg.get("message_id"))
+    if action in ("book","skip"):
+        with database() as db:
+            return advance.decide(db,STATE,action,key,msg.get("message_id"))
+    if action not in ("approve", "reject"):
+        return "Unknown action"
+    if not LOCK.acquire(blocking=False):
+        return "Busy. Try again in a moment."
+    dispatched = False
+    try:
+        job = lookup(key)
+        if not job or job["status"] != "waiting" or job["message"] != msg.get("message_id"):
+            return "This preview is no longer active"
+        if time.time() >= job["deadline"]:
+            write(key, status="expired")
+            (STATE / f"{key}.mp4").unlink(missing_ok=True)
+            return "Approval expired"
+        with database() as db:
+            claimed = db.execute("""UPDATE jobs SET decision=?,status=? WHERE id=? AND status='waiting'
+                                 AND deadline>unixepoch() AND message=?""",
+                                 (action, "approved" if action == "approve" else "rejected", key, job["message"]))
+            if not claimed.rowcount:
+                return "Approval expired"
+        if action == "reject":
+            (STATE / f"{key}.mp4").unlink(missing_ok=True)
+            return "Rejected. Nothing posted."
+        threading.Thread(target=process, args=(key,), daemon=True).start()
+        dispatched = True
+        return "Approved. Publishing to Instagram."
+    finally:
+        if not dispatched:
+            LOCK.release()
+            dispatch()
+
+
+def webhook(data):
+    if "callback_query" in data:
+        query = data["callback_query"]
+        result = decide(query)
+        try:
+            delivery.telegram("answerCallbackQuery", callback_query_id=query["id"], text=result)
+            if result.startswith("Part "):
+                msg = query["message"]
+                delivery.telegram("editMessageText",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
+                                  text=msg["text"].split("\n\nApprove by ")[0]+"\n\n"+result)
+            elif result.startswith("Evening Reel"):
+                msg = query["message"]
+                delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
+                                  caption=msg.get("caption","").split("\n\nReview within")[0]+"\n\n"+result)
+        except delivery.requests.RequestException:
+            pass
+        return
+    msg = data.get("message", {})
+    owner = os.environ["TELEGRAM_CHAT_ID"]
+    if str(msg.get("from", {}).get("id")) != owner or str(msg.get("chat", {}).get("id")) != owner:
+        return
+    text = msg.get("text", "").strip()
+    if text == "/status":
+        with database() as db:
+            upcoming = db.execute("""SELECT run_day AS day,part,status,deadline FROM advance
+                                     WHERE claimed=0 AND run_day>=? ORDER BY run_day""",
+                                  (datetime.now(IST).date().isoformat(),)).fetchall()
+            last = db.execute("""SELECT id,topic,status,deadline,permalink FROM jobs
+                               WHERE status!='tested' ORDER BY rowid DESC LIMIT 8""").fetchall()
+        lines = []
+        for row in upcoming:
+            status = row["status"]
+            if status=="expired" or (status=="open" and time.time()>=row["deadline"]):
+                status = "review on the day"
+            lines.append(f"{advance.label(row['day'])} · Part {row['part']} · {status}")
+        for row in last:
+            status = row["status"]
+            if status in ("waiting","offered"):
+                status = ("Review by " + datetime.fromtimestamp(row["deadline"], IST).strftime("%H:%M IST")
+                          if time.time() < row["deadline"] else "expired")
+            when = row["id"][-10:]+" 7 PM · " if row["id"].startswith(("early-","evening-")) else ""
+            lines.append(f"{when}{status} · {row['topic'][:72]}" + ("\n" + row["permalink"] if row["permalink"] else ""))
+        nxt = series_slot()
+        pm = evening_slot()
+        delivery.notify(f"8 AM IST · {nxt['name']} {nxt['part']}/5\n7 PM IST · {pm['name']} {pm['part']}/5\n\n" + "\n\n".join(lines))
+    elif text.startswith("/reel ") and 1 <= len(text[6:].strip()) <= 600:
+        parts = [p.strip() for p in text[6:].split("|")]
+        params = {"topic": parts[0]}
+        for setting in parts[1:]:
+            if setting in ("madhur", "swara"):
+                params["voice"] = "hi-IN-" + setting.title() + "Neural"
+            elif setting.isdigit():
+                params["duration"] = int(setting)
+            else:
+                params["style"] = setting
+        try:
+            code, _ = enqueue(f"manual-{int(data['update_id'])}", params)
+        except ValueError:
+            delivery.notify("Try /reel How does Wi-Fi work? | 30 | explainer | swara")
+            return
+        if code == 202:
+            delivery.notify("Topic queued. A preview will follow when your Reel is ready.")
+    elif text.startswith("/"):
+        delivery.notify("Use /status to see recent Reels. Send a topic in Hindi or English:\n"
+                        "/reel How does Wi-Fi work?\nOptional: | 30 | explainer | swara")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data):
+        payload = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        if self.path == "/health":
+            return self.reply(200, {"ok": True})
+        self.reply(404, {})
+
+    def do_POST(self):
+        try:
+            expected = "Bearer " + os.environ["CONTROL_TOKEN"]
+            token = self.headers.get("Authorization", "")
+            if self.path == "/telegram" and LIVE:
+                expected = os.environ["WEBHOOK_TOKEN"]
+                token = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if self.path in ("/daily", "/evening", "/expire", "/check-cron"):
+                expected = "Bearer " + os.environ["CRON_TOKEN"]
+            if not hmac.compare_digest(token.encode(), expected.encode()):
+                return self.reply(403, {})
+            size = int(self.headers.get("Content-Length", "0"))
+            if LIVE and self.path=="/evening-preview":
+                try:
+                    return self.reply(*evening_preview(int(self.headers["Part"]),self.headers["Day"],
+                                                      self.headers["Digest-Sha256"],self.rfile,size))
+                except Exception as exc:
+                    return self.reply(502,{"error":type(exc).__name__})
+            if not 0 <= size <= 16384:
+                return self.reply(413, {})
+            data = json.loads(self.rfile.read(size) or b"{}")
+            if self.path == "/check-cron":
+                return self.reply(200, {"ready": True})
+            if self.path == "/series-sample":
+                return self.reply(*series_sample())
+            if LIVE and self.path == "/move-to-today":
+                return self.reply(*move_to_today(data))
+            if LIVE and self.path == "/close-gap":
+                with database() as db:
+                    result = advance.close_gap(db,STATE,datetime.now(IST).date(),data["posted_id"])
+                return self.reply(*result)
+            if LIVE and self.path == "/advance":
+                if not LOCK.acquire(blocking=False):
+                    return self.reply(409, {"error":"busy"})
+                try:
+                    with database() as db:
+                        result = advance.offer(db,STATE,data)
+                    return self.reply(*result)
+                except Exception as exc:
+                    return self.reply(502,{"error":type(exc).__name__})
+                finally:
+                    LOCK.release()
+                    dispatch()
+            if self.path == "/preflight":
+                try:
+                    return self.reply(200, delivery.check_accounts())
+                except delivery.requests.RequestException as exc:
+                    return self.reply(502, {"error": type(exc).__name__})
+            if LIVE and self.path == "/daily":
+                return self.reply(*daily())
+            if LIVE and self.path == "/evening":
+                return self.reply(*evening())
+            if LIVE and self.path == "/expire":
+                dispatch()
+                return self.reply(200, {})
+            if LIVE and self.path == "/review-test":
+                return self.reply(*review_test(data["id"]))
+            if LIVE and self.path == "/telegram":
+                webhook(data)
+                return self.reply(200, {})
+            if self.path == "/status":
+                peak = Path("/sys/fs/cgroup/memory.peak")
+                maximum = Path("/sys/fs/cgroup/memory.max")
+                return self.reply(200, {"live": LIVE, "job": lookup(data["id"]), "next": series_slot(),
+                                        "evening":evening_slot(),"busy": LOCK.locked(),
+                                        "peak": int(peak.read_text()) if peak.exists() else None,
+                                        "limit": maximum.read_text().strip() if maximum.exists() else None})
+            if self.path == "/test" and not LIVE:
+                return self.reply(*enqueue("test-" + secrets.token_hex(8), data))
+            self.reply(404, {})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.reply(400, {})
+
+
+def recover():
+    with database() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS jobs(
+            id TEXT PRIMARY KEY, topic TEXT, duration INTEGER, voice TEXT, style TEXT,
+            status TEXT, created INTEGER, finished INTEGER, stage TEXT, digest TEXT,
+            bytes INTEGER, seconds REAL, caption TEXT, message INTEGER, deadline INTEGER,
+            decision TEXT, container TEXT, media TEXT, permalink TEXT)""")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        for name in ("series_no","part"):
+            if name not in columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+        db.execute("CREATE TABLE IF NOT EXISTS series(number INTEGER PRIMARY KEY, script TEXT NOT NULL)")
+        advance.setup(db)
+        interrupted = db.execute("UPDATE jobs SET status='interrupted' WHERE status='rendering' RETURNING id").fetchall()
+        uncertain = db.execute("UPDATE jobs SET status='uncertain' WHERE status='publishing' RETURNING id").fetchall()
+        approved = db.execute("SELECT id FROM jobs WHERE status='approved'").fetchone()
+    if LIVE:
+        for row in interrupted + uncertain:
+            delivery.notify("Interrupted Reel. Check the latest Instagram post before retrying: " + row["id"])
+        expire()
+        if approved:
+            LOCK.acquire()
+            threading.Thread(target=process, args=(approved["id"],), daemon=True).start()
+        else:
+            dispatch()
+
+
+def main():
+    if len(os.environ["CONTROL_TOKEN"]) < 32 or not STATE.is_dir():
+        raise RuntimeError("Mount persistent state and configure control token")
+    if LIVE:
+        for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IG_ACCESS_TOKEN", "IG_USER_ID",
+                     "IG_GRAPH_HOST", "IG_GRAPH_VERSION", "SUPABASE_SERVICE_KEY", "SUPABASE_URL", "SUPABASE_BUCKET",
+                     "WEBHOOK_TOKEN", "CRON_TOKEN"):
+            if not os.environ.get(name):
+                raise RuntimeError("Missing " + name)
+    recover()
+    ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 8080))), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

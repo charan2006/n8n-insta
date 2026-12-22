@@ -1,0 +1,35 @@
+# Used by scripts/mock_e2e.py with a dedicated Compose project.
+#
+# Points the n8n container at scripts/mock_server.py running on the Mac
+# (127.0.0.1:9999, reached as host.docker.internal:9999 from inside Docker)
+# instead of Telegram / Supabase / Instagram / PurffleShorts. No real
+# credentials are used and nothing leaves the machine.
+services:
+  n8n:
+    container_name: reel-factory-test-n8n
+    restart: "no"
+    env_file: !reset []
+    ports: !override ["127.0.0.1:15678:5678"]
+    volumes:
+      - ./data/work/mock-run/out:/files/out
+      - ./data/work/mock-run/state:/files/state
+      - ./data/work/mock-run/work:/files/work
+    environment:
+      STUDIO_TOKEN: mock-studio
+      N8N_WEBHOOK_URL: http://localhost:15678/
+      REEL_POLL_SECONDS: "1"
+      REEL_DAILY_ENABLED: "false"
+      PURFFLE_URL: "http://host.docker.internal:9999/purffle"
+      TELEGRAM_API_BASE: "http://host.docker.internal:9999/telegram"
+      TELEGRAM_BOT_TOKEN: "123456:TESTTOKEN"
+      TELEGRAM_CHAT_ID: "111222333"
+      SUPABASE_URL: "http://host.docker.internal:9999/supabase"
+      SUPABASE_SERVICE_KEY: "test-service-key"
+      SUPABASE_BUCKET: "reels"
+      IG_GRAPH_BASE: "http://host.docker.internal:9999/ig/v27.0"
+      IG_USER_ID: "17841400000000000"
+      IG_ACCESS_TOKEN: "IGAA_TEST_TOKEN"
+      # minutes; fractions allowed (minimum 0.1 min = 6 s)
+      REEL_RENDER_TIMEOUT_MIN: "0.1"
+      REEL_IG_TIMEOUT_MIN: "0.15"
+      REEL_APPROVAL_TIMEOUT_MIN: "0.15"

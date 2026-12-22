@@ -1,0 +1,111 @@
+# Reel Factory · Railway operations
+
+## Daily use from a phone
+
+Open the private Telegram bot. **08:00 IST** starts the morning show. The evening show renders at **18:30 IST** and releases approved videos at **19:00 IST**. Instagram processing takes additional time. Tap **Post to Instagram** or **Post now instead** to publish the exact reviewed file immediately. A dated approval schedules it. **Reject** or no decision within 90 minutes prevents publication of that preview. If a publish result is uncertain, check Instagram before submitting the topic again.
+
+### Evening series
+
+AI Day Rescue turns a spoken list of errands into a timed plan, adapts to a delay, asks for help and protects a surprise. The visual reference was [this Reel](https://www.instagram.com/reel/DhHsGgqptzX/): grid paper, kinetic typography, animated corrections and a presenter who changes poses. The story, voice, artwork and score are original.
+
+`cloud/evenings.py` defines a separate twelve-concept rotation. Negative series numbers isolate its scripts in SQLite. The unique `evening-YYYY-MM-DD` job is prepared at 18:30. Early reviews are `early-YYYY-MM-DD`. An early approval or rejection consumes just that evening; an unanswered offer needs a fresh review at 18:30. The evening release requires an explicit decision for that date. If a regular review is approved after 19:00, it posts on approval within its window. Both shows use the same hash checks and publication recovery.
+
+For an optional advance review of the first five evening masters, export with `--evening`, then before 18:30 on launch day run `python3 scripts/cloud.py "$HOST" evening-review --part 1` and repeat through 5. The private uploads are checked and sent individually to Telegram. Part 1 is today, Part 5 is four days later. Check `/status` for upcoming decisions.
+
+**Advance review of the launch album:** Each separate reply to an album video shows the proposed Instagram caption and its date. **Approve & schedule** reserves that exact file for the stated date at 08:00 IST. Instagram processing takes additional time. **Reject** skips that slot. An unanswered advance offer expires after 90 minutes. The regular daily render then requests a new, separate approval on the day. `/status` shows upcoming decisions. Each video requires its own approval.
+
+Operators can issue a launch offer with `python3 scripts/cloud.py "$HOST" advance --part 1 --message VIDEO_MESSAGE_ID` after exporting the five masters and sending the album to the configured private chat. Use each original Telegram video message ID with its matching part on the same day, before the first daily episode. Part 1 is tomorrow; Part 5 is five days from today. Railway retrieves the replied-to video from Telegram, checks it against the local master hash, and then enables the buttons. No public media URL is needed for review.
+
+### Series format
+
+The scheduled show is a five-part no-code AI tutorial. Each 15–20 second part has a question, a prompt you can copy, an example answer and a choice or next step. Two original 3D presenters share a Hindi conversation with animated expressions and gestures. The characters react to the dialogue; questions invite viewers to respond in Instagram comments. These are standard MP4 videos, not clickable polls.
+
+| Five-day run | Concept | Editing treatment |
+|---|---|---|
+| 1 | AI Trip Club: one chat plans a Jaipur weekend | Travel postcard, illustrated skyline, animated luggage and map props |
+| 2 | AI Kitchen: turn a short ingredient list into dinner for four | Market awning, green and orange, sliding shopping cards |
+| 3 | Inbox Rescue: messy notes to a polished reply | Lavender desktop windows |
+| 4 | Pet Radio: write a funny pet radio show | Neon arcade, retro grid and shutter cuts |
+| 5 | Study Buddy: practise, quiz and review | Ruled notebook and taped notes |
+| 6 | Pocket Studio: plan a short phone video | Film-strip framing and cinema transitions |
+| 7 | Wish Factory: make a birthday treasure hunt | Balloons and falling confetti |
+| 8 | AI Job Lab: rehearse a job interview | Newsroom, ticker and sliding prompt panels |
+| 9 | Smart Cart: compare grocery prices | Receipts, checkboxes and barcode graphics |
+| 10 | Mystery Club: solve a detective game | Pinboard, clues and magnifying glass |
+| 11 | Speak Easy: practise a café conversation | Hanging lights and highlighted lettering |
+| 12 | Sunday Club: plan a day with friends | Park skyline and rising cards |
+
+`cloud/episodes.py` contains two edited launch scripts and a rotating set of twelve concepts. Gemini plans later series five scripts at a time. A completed plan is saved in the `series` table on the Railway volume. A new video is rendered daily, not five uploads at once. Each delivered daily preview consumes its episode, including one rejected or left to expire. A failed render does not advance the story. A manual topic never advances it. After five previews, a new concept, set, palette and score start. `scripts/test_cloud.py` checks rotation, calendar boundaries and approval handling.
+
+Visual references: [Ordinary Folk's Gemini motion study](https://www.ordinaryfolk.co/project/gemini) for meaningful animated type, [Salsa](https://www.ordinaryfolk.co/project/google-doodle-salsa) for rhythmic character interactions, and the original reference Reel for highlighted captions. Models, typography layouts, dialogue, motion, and background score are created for this project.
+
+- `/status` — show recent jobs, deadlines and published links.
+- `/reel How does wireless charging work?` — queue a custom topic in English or Hindi.
+- `/reel How does wireless charging work? | 30 | explainer | swara` — optional duration (15–60 seconds), style and voice. Styles: `explainer`, `facts`, `story`, `listicle`, `myth`, `quiz`, `motivational`. Voices: `madhur` or `swara`. The duration is a target; spoken length varies.
+
+## Where the work happens
+
+```text
+Supabase Cron (GMT) → authenticated /daily → Railway studio3d
+Telegram /reel     → verified /telegram   ↗       │
+                                          persistent SQLite queue
+                                                  ↓
+                          Gemini → Edge Hindi voice → 3D + FFmpeg → QC
+                                                  ↓
+                                   private Telegram video + caption
+                                                  ↓
+                    reject / expiry → stop   approve → verify file hash
+                                                  ↓
+                                    Supabase temporary public object
+                                                  ↓
+                                     Instagram → Telegram permalink
+```
+
+The Railway path uses one Python worker, **one replica** and a persistent `/state` volume. The local n8n editor, form and Mac Docker services are optional alternatives. Never start the local production poller while the webhook is registered. Port 8080 exposes the worker, not the Studio editor. Only `GET /health` is anonymous.
+
+- Supabase `reel-factory-daily` wakes Railway at 02:30 UTC, with a second wake at 02:40 for cold starts. Both use the same `daily-YYYY-MM-DD` primary key based on IST. If another Reel is waiting, the daily request queues behind it.
+- `reel-factory-evening` wakes `/evening` at 13:00 and 13:30 UTC, each with a duplicate-safe ten-minute retry. To add it to an existing deployment, use `python3 scripts/cloud_schedule.py evening --domain "$HOST"`.
+- `reel-factory-expire` checks stale jobs hourly at minute 15 UTC. The callback itself checks the 90-minute deadline even if cleanup has not run.
+- The worker stores a file hash, caption, Telegram message, decision, Instagram container and media IDs in `/state/jobs.sqlite`. Only the configured private Telegram account can approve its own preview. The worker checks the file hash again before upload. The renderer child receives only rendering settings and the Gemini key.
+- Pending approvals survive restarts. A restart while rendering marks the job interrupted. An approved job can resume before `media_publish`. If publication was already attempted, the worker flags it as uncertain instead of repeating the request. Check the account and the Supabase bucket for an abandoned upload. Confirmed posts, rejected previews and expired files are removed from the volume. Download important videos from Telegram before deleting the chat.
+
+## Billing and recovery
+
+Check [Railway usage](https://railway.com/dashboard) and the [current Free plan terms](https://docs.railway.com/pricing/free-trial). New workspaces can start on a 30-day trial with $5 in one-time credit. **At trial end or credit exhaustion, select Free on the [Plans page](https://railway.com/workspace/plans) and redeploy the existing service if it stops.** Keep the volume. Free services may sleep; Supabase and Telegram can wake them. Usage, temporary service limits, or expired Meta credentials can interrupt delivery. No Mac needs to run for these services. Renew Facebook Login through Meta, then replace `IG_ACCESS_TOKEN` in Railway and deploy while idle.
+
+Pause one or both schedules in Supabase Dashboard → Cron by deactivating `reel-factory-daily` and/or `reel-factory-evening`. Leave expiry cleanup enabled. A backup of the volume and separately recovered service secrets are required to restore a lost instance. Before reactivating the bot on a new instance, reconcile any in-flight publication.
+
+## Provision a new deployment
+
+For operators only. Use an account with access to the intended Railway workspace, Supabase project and Telegram bot. Set up `.env` as in [SETUP.md](SETUP.md). Use Python 3.11+, Node/npm and the CLIs below. Source deployments upload only the allowlisted build files.
+
+1. Run `npx --yes @railway/cli login` and `npx --yes supabase@latest login`. Create or link the Railway project, add an empty `studio3d` service, mount a 0.5 GB volume at `/state`, and assign a Railway-provided domain targeting port 8080. Set limits of 1 vCPU and 0.5 GB RAM. Keep one replica. Set `HOST` to the exact generated service hostname with no `https://` prefix.
+2. Generate **three different** long random URL-safe strings and keep them in a password manager. Store them locally in files `data/cloud-control.key`, `data/cloud-cron.key` and `data/cloud-webhook.key` with mode 0600. Set Railway variables `CONTROL_TOKEN`, `CRON_TOKEN` and `WEBHOOK_TOKEN` to the corresponding values. In Supabase Vault create `reel_factory_cron` with only the cron token. Enable `pg_cron` and `pg_net` on the same project. No token belongs in Git or in an HTTP URL.
+3. Set `REEL_MODE=staging`, `PORT=8080`, `GEMINI_API_KEY`, `LLM_MODEL` (the value of `GEMINI_MODEL`), `GEMINI_FALLBACK_MODEL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `IG_GRAPH_HOST`, `IG_GRAPH_VERSION`, `IG_USER_ID`, `IG_ACCESS_TOKEN`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `SUPABASE_BUCKET` as Railway service variables. Optionally set `WATERMARK`. Keep the local stack running during staging.
+
+   ```sh
+   python3 scripts/railway_deploy.py
+   python3 scripts/cloud.py "$HOST" preflight
+   python3 scripts/cloud.py "$HOST" test --topic 'How do headphones reduce background noise?' --duration 30
+   python3 scripts/cloud.py "$HOST" status --id TEST_ID
+   python3 scripts/cloud_schedule.py check --domain "$HOST"
+   python3 scripts/cloud_schedule.py response --id REQUEST_ID
+   ```
+
+   Substitute returned IDs. Confirm `tested` and HTTP 200. Staging cannot publish. The latest successful test MP4 can be offered for approval after cutover.
+
+4. Switch `REEL_MODE` to `live` and deploy. Verify `live: true` and the intended account. Between jobs, verify the Mac queue is empty and no preview is pending. Stop local Docker before registering the webhook. Schedule only once and avoid switching during the 08:00–08:10 IST wake window.
+
+   ```sh
+   python3 scripts/cloud.py "$HOST" status
+   python3 scripts/cloud.py "$HOST" preflight
+   test ! -e data/state/reel.lock && docker compose stop
+   python3 scripts/cloud.py "$HOST" attach
+   python3 scripts/cloud_schedule.py enable --domain "$HOST"
+   python3 scripts/cloud_schedule.py status
+   python3 scripts/cloud.py "$HOST" review-test --id TEST_ID
+   ```
+
+5. Confirm `/status` works from Telegram. Reject a preview to test cleanup, then check the first intentionally approved post and its Instagram link. Verify the next scheduled start with the Mac off. Test the authorization and restart logic offline using `python3 scripts/test_cloud.py` (requires `requests`).
+
+**Rollback:** Disable scheduling with `python3 scripts/cloud_schedule.py disable`, resolve any pending review or uncertain publish, run `python3 scripts/cloud.py "$HOST" detach`, and stop the Railway deployment. Check whether today's generation already ran before enabling the alternative local schedule. Preserve the Railway volume and local n8n volume. Run `docker compose up -d` only after the webhook has been removed.

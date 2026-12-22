@@ -1,0 +1,2231 @@
+{
+  "id": "rfMainWf00000001",
+  "name": "Reel Factory — Hindi Reel to Instagram",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {
+          "path": "reel-factory",
+          "buttonLabel": "Create Reel 🎬",
+          "appendAttribution": false
+        },
+        "formTitle": "Reel Factory — New Reel",
+        "formDescription": "Enter a topic in English or Hindi. Your animated Reel will have Hindi narration and English captions. Review the video and English Instagram post in Telegram before publishing.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Topic",
+              "fieldName": "topic",
+              "fieldType": "textarea",
+              "placeholder": "e.g. Why does heat shorten a phone battery's life?",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Style",
+              "fieldName": "style",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Facts"
+                  },
+                  {
+                    "option": "Story"
+                  },
+                  {
+                    "option": "Listicle"
+                  },
+                  {
+                    "option": "Myth vs Fact"
+                  },
+                  {
+                    "option": "Quiz"
+                  },
+                  {
+                    "option": "Explainer"
+                  },
+                  {
+                    "option": "Motivational"
+                  }
+                ]
+              },
+              "defaultValue": "Facts",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Duration (seconds)",
+              "fieldName": "duration",
+              "fieldType": "number",
+              "defaultValue": "30",
+              "placeholder": "15–60",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Voice",
+              "fieldName": "voice",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Male — Madhur"
+                  },
+                  {
+                    "option": "Female — Swara"
+                  }
+                ]
+              },
+              "defaultValue": "Male — Madhur",
+              "requiredField": true
+            }
+          ]
+        }
+      },
+      "id": "rf-form",
+      "name": "New Reel Request",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.8,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "b1c9a7e4-0f2d-4a6b-9c3e-5d8f1a2b7c40"
+    },
+    {
+      "id": "rf-daily-trigger",
+      "name": "Every Day at 8 AM IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -240,
+        260
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 0 8 * * *"
+            }
+          ]
+        },
+        "misfirePolicy": "coalesce_owner"
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "if (String($env.REEL_DAILY_ENABLED || 'true').toLowerCase() === 'false') return [];\nconst local = $now.setZone('Asia/Kolkata');\n// A delayed trigger after a restart must not create yesterday's reel before 8am.\nif (local.hour < 8 || $execution.mode === 'manual') return [];\nconst topics = [\n  'How GPS uses satellite timing to locate your phone without mobile data',\n  'What a Wi-Fi router actually does with your data',\n  'Why phone cameras combine multiple exposures in night mode',\n  'How wireless charging transfers energy between two coils',\n  'Why Bluetooth earbuds sometimes lag behind a video',\n  'How a touchscreen senses a finger without a physical button',\n  'Why your phone saves a smaller copy of each photo in the gallery',\n  'How a satellite stays in orbit while it is falling',\n  'Why moving a Wi-Fi router out of a cupboard can improve reception',\n  'What happens to a file when you sync it to the cloud',\n  'How the tiny sensor in your phone knows when to rotate the screen',\n  'Why airplane mode can reduce battery drain in a weak signal area',\n  'How a phone camera focuses on a nearby object',\n  'Why a computer slows down when it overheats',\n  'How a speaker turns a changing electrical signal into sound',\n  'Why OLED dark mode can reduce power use',\n  'What a processor core does and how multiple cores share work',\n  'Why video calls can freeze while audio continues',\n  'How a smartwatch counts steps using motion sensors',\n  'Why your phone clock stays accurate when connected to the internet',\n  'How digital zoom differs from optical zoom',\n  'Why a fast charger slows down as the battery fills',\n  'How a microphone converts sound into an electrical signal',\n  'Why 5 GHz Wi-Fi and 5G mobile networks are different',\n  'How your browser caches files to speed up a second visit',\n  'Why near-field communication only works at very short range',\n  'How a fingerprint sensor recognizes ridges on a finger',\n  'Why light travels through optical fibre even around gentle bends',\n  'How a solar panel turns sunlight into electricity',\n  'Why closing every background app does not always save phone battery',\n  'How noise cancelling headphones reduce a steady background hum',\n  'Why devices use both memory and long term storage',\n  'How phone stabilization helps reduce shaky footage',\n  'Why internet speed and latency are different',\n  'How weather satellites watch clouds move from space',\n  'Why a short video can take longer to upload than to watch',\n  'What is the difference between a cloud backup and a synced folder'\n];\nconst day = Math.floor(Date.parse(local.toISODate() + 'T00:00:00Z') / 86400000);\nconst angles = ['Explain the mechanism.', 'Answer a common misconception.', 'Start with an everyday example.'];\nconst topic = topics[day % topics.length] + '. ' + angles[Math.floor(day / topics.length) % angles.length];\nconst fs = require('fs');\ntry {\n  fs.writeFileSync('/files/state/daily-' + local.toISODate() + '.json',\n    JSON.stringify({topic, executionId: $execution.id}), {flag: 'wx'});\n} catch (e) {\n  if (e.code === 'EEXIST') return [];\n  throw e;\n}\nreturn [{json: {topic, style: 'Explainer', duration: Number($env.REEL_DEFAULT_DURATION) || 30,\n  voice: String($env.REEL_TTS_VOICE || '').includes('Swara') ? 'Female' : 'Male'}}];\n"
+      },
+      "id": "rf-daily-topic",
+      "name": "Daily Tech Topic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $input.first().json || {};\nconst topic = String(src.topic || '').trim();\nif (!topic) throw new Error('Topic is required');\nif (topic.length > 600) throw new Error('Topic is too long (max 600 characters)');\n\nconst styleWord = String(src.style || 'facts').trim().toLowerCase().split(/[^a-z]+/)[0];\nconst styles = new Set(['facts', 'story', 'listicle', 'myth', 'quiz', 'explainer', 'motivational']);\nconst style = styles.has(styleWord) ? styleWord : 'facts';\n\nlet duration = Number(src.duration);\nif (!Number.isFinite(duration)) duration = 30;\nduration = Math.max(15, Math.min(60, Math.round(duration)));\n\nconst voiceRaw = String(src.voice || 'male').trim().toLowerCase();\nconst voice = voiceRaw.startsWith('female') ? 'hi-IN-SwaraNeural' : 'hi-IN-MadhurNeural';\n\nconst token = String($env.TELEGRAM_BOT_TOKEN || '').trim();\nconst chatId = String($env.TELEGRAM_CHAT_ID || '').trim();\nif (!token || !chatId) {\n  throw new Error('TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set in .env (see SETUP.md)');\n}\n\nconst now = new Date();\nconst pad = (n) => String(n).padStart(2, '0');\nconst stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;\nconst rand = Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0');\nconst requestId = `reel-${stamp}-${rand}`;\n\nreturn [{ json: { requestId, topic, style, duration, language: 'hi', voice, chatId, submittedAt: now.toISOString() } }];\n"
+      },
+      "id": "rf-prepare",
+      "name": "Prepare Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst req = $('Prepare Request').first().json;\nconst prev = $input.first().json || {};\nconst queuedNotified = prev.queuedNotified === true;\n\nconst LOCK = '/files/state/reel.lock';\nconst STALE_MS = 15 * 60 * 1000; // every loop iteration heartbeats the lock (<= ~55 s apart)\n\nfs.mkdirSync('/files/state', { recursive: true });\n\n// Take over a lock left behind by a dead/crashed execution.\nlet stolen = false;\ntry {\n  const st = fs.statSync(LOCK);\n  if (Date.now() - st.mtimeMs > STALE_MS) {\n    fs.rmSync(LOCK, { recursive: true, force: true });\n    stolen = true;\n  }\n} catch (e) { /* no lock yet */ }\n\nlet acquired = false;\ntry {\n  fs.mkdirSync(LOCK); // atomic: only one execution can win\n  acquired = true;\n} catch (e) {\n  if (e.code !== 'EEXIST') throw e;\n}\n\nif (acquired) {\n  try {\n    fs.writeFileSync(`${LOCK}/owner.json`, JSON.stringify({\n      requestId: req.requestId,\n      executionId: String($execution.id),\n      topic: String(req.topic || '').slice(0, 160),\n      acquiredAt: new Date().toISOString(),\n      stolen,\n    }));\n  } catch (e) { fs.rmSync(LOCK, { recursive: true, force: true }); throw e; }\n}\n\nreturn [{ json: { ...req, queuedNotified, lockAcquired: acquired, lockStolen: stolen } }];\n"
+      },
+      "id": "rf-acquire-lock",
+      "name": "Acquire Lock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ $json.lockAcquired ? ($json.queuedNotified ? 3 : 0) : ($json.queuedNotified ? 2 : 1) }}",
+        "options": {}
+      },
+      "id": "rf-queue-gate",
+      "name": "Queue Gate",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $env.TELEGRAM_CHAT_ID }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ '⏳ One reel is already in progress.\\nYour request is queued and will start automatically.\\n\\nTopic: ' + $json.topic }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-notify-queued",
+      "name": "Notify Queued",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        260
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const cur = $('Acquire Lock').first().json;\nreturn [{ json: { ...cur, queuedNotified: true } }];\n"
+      },
+      "id": "rf-mark-queued",
+      "name": "Mark Queued",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ Number($env.REEL_POLL_SECONDS) || 5 }}",
+        "unit": "seconds"
+      },
+      "id": "rf-wait-lock",
+      "name": "Wait For Lock",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        260
+      ],
+      "webhookId": "rf-wait-lock-wait"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $env.TELEGRAM_CHAT_ID }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ '▶️ A slot opened — starting your queued reel now.\\n\\nTopic: ' + $json.topic }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-notify-started",
+      "name": "Notify Started",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        -260
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.PURFFLE_URL }}/api/doctor",
+        "options": {
+          "timeout": 60000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Studio-Token",
+              "value": "={{ $env.STUDIO_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-preflight",
+      "name": "Preflight",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Prepare Request').first().json;\nconst items = $input.all().map((i) => i.json).filter(Boolean);\nconst raw0 = items[0] || {};\n\n// /api/doctor returns a JSON array; n8n's HTTP node splits top-level arrays\n// into one item per element, so the checks can arrive as several items.\nlet checks;\nif (Array.isArray(raw0)) checks = raw0;\nelse if (Array.isArray(raw0.checks)) checks = raw0.checks;\nelse if (raw0.label !== undefined) checks = items;\nelse checks = [];\n\nconst problems = [];\nif (!checks.length) {\n  const why = raw0.error ? (raw0.error.message || raw0.error.description || JSON.stringify(raw0.error)) : 'no response';\n  problems.push(`Renderer not reachable at ${$env.PURFFLE_URL || 'http://purffle:8765'} (/api/doctor: ${String(why).slice(0, 240)})`);\n}\nconst CRITICAL = /^(Python|ffmpeg|libass|LLM|Voice|edge-tts|Footage)\\b/i;\nfor (const c of checks) {\n  if (!c || c.ok !== false) continue;\n  if (!CRITICAL.test(String(c.label || ''))) continue;\n  problems.push(`${c.label}: ${c.detail || 'not ready'}`);\n}\nconst ok = problems.length === 0;\nreturn [{ json: {\n  ...req,\n  preflightOk: ok,\n  preflightError: problems.join('; '),\n  preflightChecks: checks.map((c) => `${c.ok === true ? 'ok' : c.ok === false ? 'FAIL' : 'info'} ${c.label}`),\n} }];\n"
+      },
+      "id": "rf-check-preflight",
+      "name": "Check Preflight",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.preflightOk ? 0 : 1 }}",
+        "options": {}
+      },
+      "id": "rf-preflight-ok",
+      "name": "Preflight OK?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PURFFLE_URL }}/api/make",
+        "options": {
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Studio-Token",
+              "value": "={{ $env.STUDIO_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, style: $json.style, language: 'hi', duration: $json.duration, aspect: '9:16', tts: 'edge', voice: $json.voice, review: 'off', visuals: ['animation'], upload: false }) }}"
+      },
+      "id": "rf-start-render",
+      "name": "Start Render",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Prepare Request').first().json;\nconst r = $input.first().json || {};\nif (!r || !r.job) {\n  throw new Error('PurffleShorts did not return a job id: ' + JSON.stringify(r).slice(0, 300));\n}\nreturn [{ json: { ...req, jobId: r.job, renderStartedAt: Date.now() } }];\n"
+      },
+      "id": "rf-init-render",
+      "name": "Init Render Poll",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ Number($env.REEL_POLL_SECONDS) || 5 }}",
+        "unit": "seconds"
+      },
+      "id": "rf-wait-render",
+      "name": "Wait Render",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        0
+      ],
+      "webhookId": "rf-wait-render-wait"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.PURFFLE_URL }}/api/jobs/{{ $('Init Render Poll').first().json.jobId }}",
+        "options": {
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Studio-Token",
+              "value": "={{ $env.STUDIO_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-check-render",
+      "name": "Check Render",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst req = $('Prepare Request').first().json;\nconst poll = $('Init Render Poll').first().json;\nconst job = $input.first().json || {};\nconst elapsed = Math.round((Date.now() - poll.renderStartedAt) / 1000);\nconst rtm = Number($env.REEL_RENDER_TIMEOUT_MIN || 20) || 20;\nconst maxSeconds = Math.max(6, Math.round(rtm * 60)); // minutes (fractions allowed, min 6 s)\n\nfunction touchLock() {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner.requestId !== req.requestId) throw new Error('Owner changed');\n    const t = new Date();\n    fs.utimesSync(dir, t, t);\n  } catch (e) { throw new Error('Reel lock lost; stopping this execution'); }\n}\ntouchLock();\n\nconst errorText = (e) => (typeof e === 'string' ? e : (e && (e.message || e.description)) || JSON.stringify(e));\n\nif (job.error || !job.status) {\n  const msg = job.error ? errorText(job.error) : (job.message || 'no status');\n  if (elapsed > maxSeconds) {\n    return [{ json: { ...req, renderState: 'failed', error: `Renderer not responding for ${elapsed}s: ${String(msg).slice(0, 500)}` } }];\n  }\n  return [{ json: { ...req, renderState: 'running', renderStage: 'unreachable', elapsed } }];\n}\n\nif (job.status === 'done') {\n  const result = job.result || {};\n  if (!result.id || !/^\\d+$/.test(String(result.id)) || result.ok === false) {\n    return [{ json: { ...req, renderState: 'failed', error: 'Render finished without a video id' } }];\n  }\n  return [{ json: {\n    ...req,\n    renderState: 'done',\n    renderId: result.id,\n    renderTitle: result.title || job.label || req.topic,\n    renderSeconds: result.seconds,\n  } }];\n}\n\nif (job.status === 'failed' || job.status === 'cancelled') {\n  // Studio often uses the topic as its progress message. Keep the raw logs in the job.\n  const detail = job.result?.error || (job.message !== req.topic && job.message) || job.log?.at(-1) || 'unknown error';\n  const why = String(errorText(detail)).trim().split(/\\n/).at(-1).trim();\n  let error = `Render ${job.status}: ${why.slice(0, 300)}`;\n  if (/gemini/i.test(why) && /HTTP 503\\b/i.test(why)) {\n    error = 'Gemini is temporarily busy (503). Please resubmit the topic in a few minutes.';\n  } else if (/gemini/i.test(why) && /HTTP 429\\b/i.test(why)) {\n    error = 'Gemini rate limit reached (429). Check your free quota in AI Studio before retrying.';\n  }\n  return [{ json: { ...req, renderState: 'failed', error } }];\n}\n\nif (elapsed > maxSeconds) {\n  return [{ json: { ...req, renderState: 'failed', error: `Render timed out after ${elapsed}s (stage: ${job.stage || 'unknown'}). Check the renderer job in Studio.` } }];\n}\n\nreturn [{ json: {\n  ...req,\n  renderState: 'running',\n  renderStage: job.stage || '',\n  renderPct: job.pct || 0,\n  renderMessage: job.message || '',\n  elapsed,\n} }];\n"
+      },
+      "id": "rf-evaluate-render",
+      "name": "Evaluate Render",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.renderState === 'done' ? 0 : $json.renderState === 'running' ? 1 : 2 }}",
+        "options": {}
+      },
+      "id": "rf-render-state",
+      "name": "Render State",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        2860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=bash /opt/scripts/finalize-video.sh {{ $json.requestId }} {{ $json.renderId }}; echo \"__EXIT__$?\""
+      },
+      "id": "rf-finalize",
+      "name": "Finalize Video",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        3080,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst req = $('Prepare Request').first().json;\nconst ev = $('Evaluate Render').first().json;\nconst out = $input.first().json || {};\n\nfunction touchLock() {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner.requestId !== req.requestId) throw new Error('Owner changed');\n    const t = new Date();\n    fs.utimesSync(dir, t, t);\n  } catch (e) { throw new Error('Reel lock lost; stopping this execution'); }\n}\ntouchLock();\n\nconst stdout = String(out.stdout || '');\nconst stderr = String(out.stderr || '');\nlet qc = null;\nfor (const line of stdout.split('\\n')) {\n  const t = line.trim();\n  if (!t.startsWith('{')) continue;\n  try {\n    const o = JSON.parse(t);\n    if (o && typeof o.ok === 'boolean') qc = o;\n  } catch (e) { /* ignore non-QC lines */ }\n}\nlet exitCode = Number(out.exitCode ?? -1);\nconst m = stdout.match(/__EXIT__(\\d+)/);\nif (m) exitCode = Number(m[1]);\nconst ok = exitCode === 0 && !!qc && qc.ok === true;\nlet error = '';\nif (!ok) {\n  if (qc && qc.failures) error = `Final video QC failed: ${qc.failures}`;\n  else error = `Finalize failed (exit ${exitCode}): ${String(stderr || (out.error && (out.error.message || out.error)) || stdout || 'no output').slice(0, 800)}`;\n}\nreturn [{ json: {\n  ...req,\n  ...ev,\n  qc: qc || undefined,\n  qcOk: ok,\n  error: ok ? undefined : error,\n} }];\n"
+      },
+      "id": "rf-parse-qc",
+      "name": "Parse QC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.qcOk ? 0 : 1 }}",
+        "options": {}
+      },
+      "id": "rf-qc-ok",
+      "name": "QC OK?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        3520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.PURFFLE_URL }}/files/{{ $json.renderId }}/metadata.json",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "rf-fetch-metadata",
+      "name": "Fetch Metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3740,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Prepare Request').first().json;\nconst ev = $('Evaluate Render').first().json;\nconst rawMeta = $input.first().json || {};\nconst meta = rawMeta && rawMeta.error ? {} : rawMeta;\nconst qc = (() => { try { return $('Parse QC').first().json.qc; } catch (e) { return null; } })();\n\nconst isEnglish = text => /[A-Za-z]/.test(text) && !/[\\u0900-\\u097f]/.test(text);\nconst title = [meta.title, ev.renderTitle, req.topic].filter(Boolean)\n  .map(t => String(t).replace(/\\s*#shorts\\s*$/i, '').trim()).find(isEnglish) || 'New Reel';\n\n// metadata.json description = script body + hashtags + credit paragraphs.\n// Keep body + hashtags, drop \"Footage: …\", \"Emoji: …\", \"Made with PurffleShorts…\".\nconst paras = String(meta.description || '').split(/\\n{2,}/).map((s) => s.trim()).filter(Boolean);\nconst keep = paras.filter((p) => !/^(Footage|Emoji|Music|Made with PurffleShorts)\\b/i.test(p) && !/^https?:\\/\\/\\S+$/i.test(p));\nlet body = keep.join('\\n\\n');\nconst tags = [...new Set((body.match(/#[^\\s#]+/g) || [])\n  .filter(t => /^#[A-Za-z0-9_]+$/.test(t) && !/^#shorts$/i.test(t)))].slice(0, 5);\nif (!tags.length) tags.push('#Reels', '#' + req.style[0].toUpperCase() + req.style.slice(1));\nbody = body.replace(/#[^\\s#]+/g, '').trim();\nif (!isEnglish(body)) body = title;\nconst suffix = '\\n\\n' + tags.join(' ');\nconst igCaption = body.slice(0, 2200 - suffix.length).trimEnd() + suffix;\n\nlet qcLine = '';\nif (qc) {\n  qcLine = `📱 9:16 · ${Number(qc.duration || 0).toFixed(1)}s · ${(Number(qc.bytes || 0) / 1048576).toFixed(1)} MB`;\n}\n\nlet previewCaption = `🎬 ${title}\\n\\n${igCaption}`;\nif (qcLine) previewCaption += `\\n\\n${qcLine}`;\npreviewCaption += '\\n\\n⏳ Review and approve or reject below.';\nif (previewCaption.length > 1024) previewCaption = previewCaption.slice(0, 1020).trimEnd() + '…';\n\nconst keyboard = {\n  inline_keyboard: [[\n    { text: '✅ Post to Instagram', callback_data: `approve:${req.requestId}` },\n    { text: '❌ Reject', callback_data: `reject:${req.requestId}` },\n  ]],\n};\n\nreturn [{ json: {\n  ...req,\n  ...ev,\n  ...(qc ? { qc } : {}),\n  igTitle: title,\n  igCaption,\n  previewCaption,\n  replyMarkup: JSON.stringify(keyboard),\n} }];\n"
+      },
+      "id": "rf-build-approval",
+      "name": "Build Approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ '/files/out/' + $json.requestId + '.mp4' }}",
+        "options": {
+          "dataPropertyName": "data",
+          "mimeType": "video/mp4",
+          "fileName": "reel.mp4"
+        }
+      },
+      "id": "rf-read-final",
+      "name": "Read Final Video",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        4180,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendVideo",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formData",
+              "name": "chat_id",
+              "value": "={{ $('Build Approval').first().json.chatId }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "caption",
+              "value": "={{ $('Build Approval').first().json.previewCaption }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "reply_markup",
+              "value": "={{ $('Build Approval').first().json.replyMarkup }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "supports_streaming",
+              "value": "true"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "video",
+              "inputDataFieldName": "data"
+            }
+          ]
+        }
+      },
+      "id": "rf-send-preview",
+      "name": "Send Preview",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        4400,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Build Approval').first().json;\nconst tg = $input.first().json || {};\nif (!tg.ok || !tg.result) {\n  const why = `Telegram sendVideo failed: ${tg.description || (tg.error && (tg.error.message || tg.error.description || JSON.stringify(tg.error))) || JSON.stringify(tg).slice(0, 300)}`;\n  return [{ json: { ...req, approvalError: why, error: why } }];\n}\nconst sd = $getWorkflowStaticData('global');\n// Queued executions can start with an old static-data snapshot.\nconst fs = require('fs');\nconst cursor = '/files/state/telegram-' + $env.TELEGRAM_BOT_TOKEN.split(':')[0] + '.offset';\nconst last = fs.existsSync(cursor) ? Number(fs.readFileSync(cursor, 'utf8')) : 0;\nconst offset = Number.isFinite(last) && last > 0 ? last + 1 : 0;\nconst timeoutMin = Math.max(0.1, Math.min(240, Number($env.REEL_APPROVAL_TIMEOUT_MIN || 90) || 90));\nreturn [{ json: {\n  ...req,\n  approvalMessageId: tg.result.message_id,\n  cursor,\n  offset,\n  approvalTimeoutMin: timeoutMin,\n  deadline: Date.now() + timeoutMin * 60000,\n} }];\n"
+      },
+      "id": "rf-init-approval",
+      "name": "Init Approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.approvalError ? 1 : 0 }}",
+        "options": {}
+      },
+      "id": "rf-preview-sent",
+      "name": "Preview Sent?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        4840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/getUpdates",
+        "options": {
+          "timeout": 70000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "offset",
+              "value": "={{ $json.offset }}"
+            },
+            {
+              "name": "timeout",
+              "value": "50"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "allowed_updates",
+              "value": "[\"callback_query\"]"
+            }
+          ]
+        }
+      },
+      "id": "rf-wait-callback",
+      "name": "Wait Callback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5060,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst req = $('Init Approval').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst body = $input.first().json || {};\n\nfunction touchLock() {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner.requestId !== req.requestId) throw new Error('Owner changed');\n    const t = new Date();\n    fs.utimesSync(dir, t, t);\n  } catch (e) { throw new Error('Reel lock lost; stopping this execution'); }\n}\ntouchLock();\n\n// Telegram API-level failure (bad token, webhook still set, ...): fail fast.\nif (body.ok === false && body.error_code) {\n  return [{ json: { ...req, decision: 'failed',\n    error: `Telegram getUpdates failed (${body.error_code}): ${body.description || 'unknown error'}. If a webhook is set for this bot, remove it — approval uses getUpdates.`,\n  } }];\n}\n\nconst updates = Array.isArray(body.result) ? body.result : [];\nconst prevMax = Math.max(fs.existsSync(req.cursor) ? Number(fs.readFileSync(req.cursor, 'utf8')) : 0, req.offset - 1);\nlet maxId = prevMax;\nlet match = null;\n\nfor (const u of updates) {\n  const uid = Number(u.update_id);\n  if (Number.isFinite(uid) && uid > maxId) maxId = uid;\n  const cb = u.callback_query;\n  if (match || !cb || !cb.data || !cb.id || cb.message?.message_id !== req.approvalMessageId) continue;\n  const data = String(cb.data);\n  const sep = data.indexOf(':');\n  if (sep < 0) continue;\n  const action = data.slice(0, sep);\n  const id = data.slice(sep + 1);\n  if (id !== req.requestId) continue;\n  const chat = (cb.message && cb.message.chat) || cb.from || {};\n  if (String(chat.id) !== String(req.chatId)) continue;\n  if (action === 'approve' || action === 'reject') {\n    match = {\n      action,\n      callbackQueryId: cb.id,\n      callbackMessageId: (cb.message && cb.message.message_id) || req.approvalMessageId,\n      answeredBy: (cb.from && (cb.from.username || cb.from.first_name)) || '',\n    };\n  }\n}\n\nif (maxId > prevMax) {\n  fs.writeFileSync(req.cursor + '.tmp', String(maxId));\n  fs.renameSync(req.cursor + '.tmp', req.cursor);\n  sd.lastUpdateId = maxId;\n}\n\nlet decision = 'waiting';\nif (Date.now() >= req.deadline) decision = 'timeout';\nelse if (match) decision = match.action === 'approve' ? 'approved' : 'rejected';\n\nreturn [{ json: {\n  ...req,\n  ...(match || {}),\n  decision,\n  offset: maxId ? maxId + 1 : 0,\n  updatesSeen: updates.length,\n} }];\n"
+      },
+      "id": "rf-evaluate-callback",
+      "name": "Evaluate Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 5,
+        "output": "={{ $json.decision === 'approved' ? 0 : $json.decision === 'rejected' ? 1 : $json.decision === 'timeout' ? 2 : $json.decision === 'failed' ? 3 : 4 }}",
+        "options": {}
+      },
+      "id": "rf-decision",
+      "name": "Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        5500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ Number($env.REEL_POLL_SECONDS) || 5 }}",
+        "unit": "seconds"
+      },
+      "id": "rf-wait-next-poll",
+      "name": "Wait Next Poll",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        5500,
+        420
+      ],
+      "webhookId": "rf-wait-next-poll-wait"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/answerCallbackQuery",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "callback_query_id",
+              "value": "={{ $json.callbackQueryId }}"
+            },
+            {
+              "name": "text",
+              "value": "✅ Approved — publishing to Instagram…"
+            }
+          ]
+        }
+      },
+      "id": "rf-approve-answer",
+      "name": "Approve Answer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5720,
+        -420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/editMessageCaption",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $('Evaluate Callback').first().json.chatId }}"
+            },
+            {
+              "name": "message_id",
+              "value": "={{ $('Evaluate Callback').first().json.callbackMessageId }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ '✅ Approved — publishing to Instagram…\\n\\n' + $('Evaluate Callback').first().json.igTitle }}"
+            },
+            {
+              "name": "reply_markup",
+              "value": "{\"inline_keyboard\":[]}"
+            }
+          ]
+        }
+      },
+      "id": "rf-approve-mark",
+      "name": "Approve Mark",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5940,
+        -420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ '/files/out/' + $('Evaluate Callback').first().json.requestId + '.mp4' }}",
+        "options": {
+          "dataPropertyName": "data",
+          "mimeType": "video/mp4",
+          "fileName": "reel.mp4"
+        }
+      },
+      "id": "rf-read-upload",
+      "name": "Read Video For Upload",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        6160,
+        -420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.trim().replace(/[/]+$/, '') }}/storage/v1/object/{{ ($env.SUPABASE_BUCKET || 'reels').trim() }}/reels/{{ $('Evaluate Callback').first().json.requestId }}.mp4",
+        "options": {
+          "timeout": 120000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            },
+            {
+              "name": "cache-control",
+              "value": "max-age=3600"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data"
+      },
+      "id": "rf-upload-supabase",
+      "name": "Upload to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        6380,
+        -420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Evaluate Callback').first().json;\nconst up = $input.first().json || {};\nif (up.error) {\n  const why = typeof up.error === 'string' ? up.error : (up.error.message || up.error.description || JSON.stringify(up.error));\n  return [{ json: { ...req, igState: 'failed', error: `Supabase upload failed: ${String(why).slice(0, 500)}` } }];\n}\nconst base = String($env.SUPABASE_URL || '').trim().replace(/[/]+$/, '');\nif (!base) return [{ json: { ...req, igState: 'failed', error: 'SUPABASE_URL is not set' } }];\nconst bucket = String($env.SUPABASE_BUCKET || 'reels').trim() || 'reels';\nconst objectPath = `reels/${req.requestId}.mp4`;\nconst videoUrl = `${base}/storage/v1/object/public/${bucket}/${objectPath}`;\nreturn [{ json: { ...req, videoUrl, supabaseKey: up.Key || up.key || objectPath } }];\n"
+      },
+      "id": "rf-build-ig",
+      "name": "Build IG Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6600,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.IG_GRAPH_BASE }}/{{ $env.IG_USER_ID }}/media",
+        "options": {
+          "timeout": 60000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.IG_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "media_type",
+              "value": "REELS"
+            },
+            {
+              "name": "video_url",
+              "value": "={{ $json.videoUrl }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ $json.igCaption }}"
+            },
+            {
+              "name": "share_to_feed",
+              "value": "true"
+            },
+            {
+              "name": "is_ai_generated",
+              "value": "true"
+            },
+            {
+              "name": "thumb_offset",
+              "value": "0"
+            }
+          ]
+        }
+      },
+      "id": "rf-create-ig",
+      "name": "Create IG Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        6820,
+        -420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Build IG Request').first().json;\nconst r = $input.first().json || {};\nif (!r.id) {\n  const why = `Instagram did not return a container id: ${JSON.stringify(r).slice(0, 500)}`;\n  return [{ json: { ...req, igState: 'failed', error: why } }];\n}\nconst started = Date.now();\nconst timeoutMin = Math.max(0.1, Number($env.REEL_IG_TIMEOUT_MIN || 10) || 10);\nreturn [{ json: {\n  ...req,\n  containerId: r.id,\n  igState: 'waiting',\n  igStartedAt: started,\n  igLastCheck: started,\n  igDeadline: started + timeoutMin * 60000,\n} }];\n"
+      },
+      "id": "rf-init-ig",
+      "name": "Init IG Poll",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7040,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.igState === 'failed' ? 1 : 0 }}",
+        "options": {}
+      },
+      "id": "rf-ig-created",
+      "name": "IG Created?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        7260,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ Number($env.REEL_POLL_SECONDS) || 5 }}",
+        "unit": "seconds"
+      },
+      "id": "rf-wait-ig",
+      "name": "Wait IG",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        7480,
+        -420
+      ],
+      "webhookId": "rf-wait-ig-wait"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.IG_GRAPH_BASE }}/{{ $('Init IG Poll').first().json.containerId }}?fields=status_code,status",
+        "options": {
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.IG_ACCESS_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-check-ig",
+      "name": "Check IG Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        7700,
+        -420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\n// The Wait node carries the previous poll's timing, including any one-time wake grace.\nconst previous = $('Wait IG').first(0, $runIndex).json;\nconst now = Date.now();\nconst req = { ...previous, igLastCheck: now };\nconst s = $input.first().json || {};\n\nfunction touchLock() {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner.requestId !== req.requestId) throw new Error('Owner changed');\n    const t = new Date();\n    fs.utimesSync(dir, t, t);\n  } catch (e) { throw new Error('Reel lock lost; stopping this execution'); }\n}\ntouchLock();\n\nconst elapsed = Math.round((now - req.igStartedAt) / 1000);\nconst code = s.status_code || '';\n// Polls are 5s apart with a 30s HTTP timeout. After a longer interruption,\n// let connectivity recover and recheck the same approved container for up to 2 min.\nif (!req.igWakeGrace && now - previous.igLastCheck > 60000 && now + 120000 > req.igDeadline) {\n  req.igDeadline = now + 120000;\n  req.igWakeGrace = true;\n}\n\nconst errText = (e) => (typeof e === 'string' ? e : (e && (e.message || e.description)) || JSON.stringify(e));\n\nif (code === 'FINISHED') {\n  return [{ json: { ...req, igState: 'ready', igStatus: code, igElapsed: elapsed } }];\n}\nif (code === 'ERROR' || code === 'EXPIRED') {\n  return [{ json: { ...req, igState: 'failed', error: `Instagram could not process the video (${code}${s.status ? ': ' + s.status : ''}).` } }];\n}\nif (s.error || !code) {\n  if (now > req.igDeadline) {\n    const why = s.error ? errText(s.error) : JSON.stringify(s).slice(0, 300);\n    return [{ json: { ...req, igState: 'failed', error: `Instagram status check failed for ${elapsed}s: ${String(why).slice(0, 500)}` } }];\n  }\n  return [{ json: { ...req, igState: 'waiting', igStatus: 'unreachable', igElapsed: elapsed } }];\n}\nif (now > req.igDeadline) {\n  return [{ json: { ...req, igState: 'failed', error: `Instagram processing timed out after ${elapsed}s (last status: ${code}).` } }];\n}\nreturn [{ json: { ...req, igState: 'waiting', igStatus: code, igElapsed: elapsed } }];\n"
+      },
+      "id": "rf-evaluate-ig",
+      "name": "Evaluate IG",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7920,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.igState === 'ready' ? 0 : $json.igState === 'waiting' ? 1 : 2 }}",
+        "options": {}
+      },
+      "id": "rf-ig-state",
+      "name": "IG State",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        8140,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.IG_GRAPH_BASE }}/{{ $env.IG_USER_ID }}/media_publish",
+        "options": {
+          "timeout": 60000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.IG_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "creation_id",
+              "value": "={{ $json.containerId }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-publish-ig",
+      "name": "Publish IG",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        8360,
+        -420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.IG_GRAPH_BASE }}/{{ $('Publish IG').first().json.id }}?fields=permalink,id",
+        "options": {
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.IG_ACCESS_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-get-permalink",
+      "name": "Get Permalink",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        8580,
+        -420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $env.SUPABASE_URL.trim().replace(/[/]+$/, '') }}/storage/v1/object/{{ ($env.SUPABASE_BUCKET || 'reels').trim() }}/reels/{{ $('Build IG Request').first().json.requestId }}.mp4",
+        "options": {
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-remove-public",
+      "name": "Remove Public Copy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        8800,
+        -420
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Build IG Request').first().json;\nconst pub = $('Publish IG').first().json || {};\nconst perm = $('Get Permalink').first().json || {};\nif (!pub.id) throw new Error('No Instagram media ID returned. Check the account before retrying.');\nconst mediaId = pub.id || perm.id || '';\nconst permalink = perm.permalink || '';\nconst cleanup = $input.first().json.error ? `\\nRemove the public copy in Supabase: ${req.supabaseKey}` : '';\nconst successMessage = `✅ Posted to Instagram!\\n\\n${req.igTitle}\\n${permalink || 'Media ID: ' + mediaId}\\n\\nRequest: ${req.requestId}${cleanup}`;\nreturn [{ json: { ...req, mediaId, permalink, successMessage } }];\n"
+      },
+      "id": "rf-build-success",
+      "name": "Build Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9020,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $env.TELEGRAM_CHAT_ID }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.successMessage }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-notify-success",
+      "name": "Notify Success",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        9240,
+        -420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst bs = $('Build Success').first().json;\n\nfunction releaseLock(req) {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner && req && owner.requestId === req.requestId) {\n      fs.rmSync(dir, { recursive: true, force: true });\n      return true;\n    }\n  } catch (e) { /* lock already gone or held by someone else */ }\n  return false;\n}\n\nconst lockReleased = releaseLock(bs);\nreturn [{ json: { requestId: bs.requestId, outcome: 'published', mediaId: bs.mediaId, permalink: bs.permalink, lockReleased } }];\n"
+      },
+      "id": "rf-cleanup-success",
+      "name": "Cleanup Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9460,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/answerCallbackQuery",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "callback_query_id",
+              "value": "={{ $json.callbackQueryId }}"
+            },
+            {
+              "name": "text",
+              "value": "❌ Rejected — nothing was posted."
+            }
+          ]
+        }
+      },
+      "id": "rf-reject-answer",
+      "name": "Reject Answer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5720,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/editMessageCaption",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $('Evaluate Callback').first().json.chatId }}"
+            },
+            {
+              "name": "message_id",
+              "value": "={{ $('Evaluate Callback').first().json.callbackMessageId }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ '❌ Rejected — nothing was posted.\\n\\n' + $('Evaluate Callback').first().json.igTitle }}"
+            },
+            {
+              "name": "reply_markup",
+              "value": "{\"inline_keyboard\":[]}"
+            }
+          ]
+        }
+      },
+      "id": "rf-reject-mark",
+      "name": "Reject Mark",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5940,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst req = $('Evaluate Callback').first().json;\n\nfunction releaseLock(req) {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner && req && owner.requestId === req.requestId) {\n      fs.rmSync(dir, { recursive: true, force: true });\n      return true;\n    }\n  } catch (e) { /* lock already gone or held by someone else */ }\n  return false;\n}\n\nconst lockReleased = releaseLock(req);\nreturn [{ json: { requestId: req.requestId, outcome: 'rejected', lockReleased } }];\n"
+      },
+      "id": "rf-cleanup-reject",
+      "name": "Cleanup Reject",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/editMessageCaption",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $env.TELEGRAM_CHAT_ID }}"
+            },
+            {
+              "name": "message_id",
+              "value": "={{ $('Init Approval').first().json.approvalMessageId }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ '⌛ Approval timed out — nothing was posted.\\n\\n' + $('Init Approval').first().json.igTitle }}"
+            },
+            {
+              "name": "reply_markup",
+              "value": "{\"inline_keyboard\":[]}"
+            }
+          ]
+        }
+      },
+      "id": "rf-timeout-mark",
+      "name": "Timeout Mark",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5720,
+        420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst req = $('Init Approval').first().json;\n\nfunction releaseLock(req) {\n  try {\n    const dir = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(dir + '/owner.json', 'utf8'));\n    if (owner && req && owner.requestId === req.requestId) {\n      fs.rmSync(dir, { recursive: true, force: true });\n      return true;\n    }\n  } catch (e) { /* lock already gone or held by someone else */ }\n  return false;\n}\n\nconst lockReleased = releaseLock(req);\nreturn [{ json: { requestId: req.requestId, outcome: 'timeout', lockReleased } }];\n"
+      },
+      "id": "rf-cleanup-timeout",
+      "name": "Cleanup Timeout",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5940,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nlet req = {};\ntry { req = $('Prepare Request').first().json || {}; } catch (e) { /* failed before prepare */ }\nconst j = $input.first().json || {};\n\nfunction redact(text) {\n  for (const key of ['TELEGRAM_BOT_TOKEN','SUPABASE_SERVICE_KEY','IG_ACCESS_TOKEN','STUDIO_TOKEN','GEMINI_API_KEY','PEXELS_API_KEY','PIXABAY_API_KEY']) {\n    const secret = $env[key];\n    if (secret) text = text.split(secret).join('[redacted]');\n  }\n  return text;\n}\nfunction flatten(v, depth = 0) {\n  if (v == null || depth > 4) return '';\n  if (typeof v === 'string') return v;\n  if (typeof v === 'number' || typeof v === 'boolean') return String(v);\n  if (Array.isArray(v)) return v.map((x) => flatten(x, depth + 1)).filter(Boolean).join('; ');\n  if (typeof v === 'object') {\n    const parts = [];\n    for (const k of ['error_user_msg', 'error_user_title', 'description', 'message', 'rawErrorMessage', 'errorMessage', 'error', 'reason', 'details', 'response']) {\n      if (v[k] != null) {\n        const s = flatten(v[k], depth + 1);\n        if (s) parts.push(s);\n      }\n    }\n    if (!parts.length) {\n      try { return JSON.stringify(v); } catch (e) { return String(v); }\n    }\n    return [...new Set(parts)].join(' | ');\n  }\n  return String(v);\n}\n\nlet err = '';\nfor (const k of ['error', 'preflightError', 'approvalError', 'message', 'stderr']) {\n  if (j[k]) {\n    err = flatten(j[k]);\n    if (err) break;\n  }\n}\nif (!err) err = flatten(j) || 'Unknown error — open the n8n execution for details.';\nerr = redact(err).replace(/\\s+/g, ' ').trim().slice(0, 1200);\n\n// Release the render/publish lock only if this execution actually owns it.\nlet lockReleased = false;\nif (req.requestId) {\n  try {\n    const LOCK = '/files/state/reel.lock';\n    const owner = JSON.parse(fs.readFileSync(LOCK + '/owner.json', 'utf8'));\n    if (owner && owner.requestId === req.requestId) {\n      fs.rmSync(LOCK, { recursive: true, force: true });\n      lockReleased = true;\n    }\n  } catch (e) { /* not holding the lock */ }\n}\n\nconst lines = ['❌ Reel failed'];\nif (req.requestId) lines.push(`Request: ${req.requestId}`);\nif (req.topic) lines.push(`Topic: ${String(req.topic).slice(0, 200)}`);\nlines.push(`Error: ${err}`);\nreturn [{ json: { ...req, lockReleased, failureMessage: lines.join('\\n') } }];\n"
+      },
+      "id": "rf-build-failure",
+      "name": "Build Failure Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5940,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $env.TELEGRAM_CHAT_ID }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.failureMessage }}"
+            }
+          ]
+        }
+      },
+      "id": "rf-notify-failure",
+      "name": "Notify Failure",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        6160,
+        900
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "rf-failure-done",
+      "name": "Failure Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        6380,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Reel Factory — Hindi voice, English captions → Telegram → Instagram\n1. Daily at 08:00 Asia/Kolkata or via the form → one reel at a time (filesystem lock `/files/state/reel.lock`).\n2. Gemini directs an animation → Hindi voice (Edge TTS), English captions and post text, 1080×1920 render.\n3. `finalize-video.sh` normalises the MP4 to Instagram Reels spec and runs QC (ffmpeg inside this container).\n4. Video + caption + Approve/Reject buttons go to Telegram.\n5. On Approve → Supabase Storage (public bucket) → Instagram container → poll FINISHED → `media_publish` → permalink to Telegram.\n\nNo public webhook/tunnel is needed: approval uses outbound Telegram `getUpdates` long polling.\nRejected / timed-out reels are never uploaded to Supabase and never posted.",
+        "height": 420,
+        "width": 780,
+        "color": 4
+      },
+      "id": "rf-note-overview",
+      "name": "Note Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -640
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## One reel at a time (lock + queue)\n`Acquire Lock` atomically creates `/files/state/reel.lock` and writes `owner.json` (requestId + executionId).\n\n- Busy & first time → Telegram 'queued' message, then retry every 5 s.\n- Acquired later → Telegram 'starting' message, then continues to Preflight.\n- Every polling loop heartbeats the lock via `utimes`; a lock untouched for 15 min is treated as stale and taken over.\n- Terminal branches (success / reject / timeout / failure) remove the lock only if `owner.json` matches their requestId.\n\nThe lock serialises reels and keeps a single Telegram `getUpdates` poller. Short waits can retain an n8n execution slot.",
+        "height": 360,
+        "width": 760,
+        "color": 6
+      },
+      "id": "rf-note-queue",
+      "name": "Note Queue",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Telegram approval loop\n`Wait Callback` long-polls `getUpdates` (50 s) for `callback_query` updates only, then `Wait Next Poll` waits 5 s.\n\nThe offset is kept in workflow static data (`lastUpdateId`) and checkpointed per bot in `/files/state` for queued executions.\n\nOnly a button from `TELEGRAM_CHAT_ID` whose `callback_data` is `approve:<requestId>` / `reject:<requestId>` counts.\nTelegram API errors (401/409, e.g. a webhook still set) fail fast with a Telegram failure message.\nTimeout: `REEL_APPROVAL_TIMEOUT_MIN` (default 90; 0.1–240 min, fractions allowed for tests).\n\nDo NOT set a Telegram webhook for this bot — getUpdates and webhooks are mutually exclusive.",
+        "height": 380,
+        "width": 720,
+        "color": 3
+      },
+      "id": "rf-note-approval",
+      "name": "Note Approval",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4620,
+        -1060
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Instagram publishing\nSet `IG_GRAPH_HOST` to match your token: `graph.instagram.com` for Instagram Login or `graph.facebook.com` for Facebook Login with a linked Page. Use the Professional account ID.\n\n1. Upload MP4 to Supabase Storage → public URL `…/storage/v1/object/public/<bucket>/reels/<requestId>.mp4`\n2. `POST /<IG_USER_ID>/media` (`media_type=REELS`, `video_url`, `caption`, `share_to_feed=true`, `is_ai_generated=true`, `thumb_offset=0`)\n3. Poll `GET /<container_id>?fields=status_code,status` every 5 s until `FINISHED`\n4. `POST /<IG_USER_ID>/media_publish` with `creation_id`\n5. `GET /<media_id>?fields=permalink,id` → success message to Telegram\n\nAll failures route to `Build Failure Message` → Telegram + lock release.",
+        "height": 420,
+        "width": 760,
+        "color": 5
+      },
+      "id": "rf-note-ig",
+      "name": "Note IG",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6820,
+        -1060
+      ]
+    }
+  ],
+  "connections": {
+    "New Reel Request": {
+      "main": [
+        [
+          {
+            "node": "Prepare Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Day at 8 AM IST": {
+      "main": [
+        [
+          {
+            "node": "Daily Tech Topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Tech Topic": {
+      "main": [
+        [
+          {
+            "node": "Prepare Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Request": {
+      "main": [
+        [
+          {
+            "node": "Acquire Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acquire Lock": {
+      "main": [
+        [
+          {
+            "node": "Queue Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Gate": {
+      "main": [
+        [
+          {
+            "node": "Preflight",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Queued",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait For Lock",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Queued": {
+      "main": [
+        [
+          {
+            "node": "Mark Queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Queued": {
+      "main": [
+        [
+          {
+            "node": "Wait For Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait For Lock": {
+      "main": [
+        [
+          {
+            "node": "Acquire Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Started": {
+      "main": [
+        [
+          {
+            "node": "Preflight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preflight": {
+      "main": [
+        [
+          {
+            "node": "Check Preflight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Preflight": {
+      "main": [
+        [
+          {
+            "node": "Preflight OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preflight OK?": {
+      "main": [
+        [
+          {
+            "node": "Start Render",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Render": {
+      "main": [
+        [
+          {
+            "node": "Init Render Poll",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Render Poll": {
+      "main": [
+        [
+          {
+            "node": "Wait Render",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Render": {
+      "main": [
+        [
+          {
+            "node": "Check Render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Render": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Render": {
+      "main": [
+        [
+          {
+            "node": "Render State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render State": {
+      "main": [
+        [
+          {
+            "node": "Finalize Video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait Render",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Video": {
+      "main": [
+        [
+          {
+            "node": "Parse QC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse QC": {
+      "main": [
+        [
+          {
+            "node": "QC OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "QC OK?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Metadata": {
+      "main": [
+        [
+          {
+            "node": "Build Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Approval": {
+      "main": [
+        [
+          {
+            "node": "Read Final Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Final Video": {
+      "main": [
+        [
+          {
+            "node": "Send Preview",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Preview": {
+      "main": [
+        [
+          {
+            "node": "Init Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Approval": {
+      "main": [
+        [
+          {
+            "node": "Preview Sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preview Sent?": {
+      "main": [
+        [
+          {
+            "node": "Wait Callback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Callback": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Callback": {
+      "main": [
+        [
+          {
+            "node": "Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision": {
+      "main": [
+        [
+          {
+            "node": "Approve Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Timeout Mark",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait Next Poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Next Poll": {
+      "main": [
+        [
+          {
+            "node": "Wait Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve Answer": {
+      "main": [
+        [
+          {
+            "node": "Approve Mark",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve Mark": {
+      "main": [
+        [
+          {
+            "node": "Read Video For Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Video For Upload": {
+      "main": [
+        [
+          {
+            "node": "Upload to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Supabase": {
+      "main": [
+        [
+          {
+            "node": "Build IG Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build IG Request": {
+      "main": [
+        [
+          {
+            "node": "Create IG Container",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create IG Container": {
+      "main": [
+        [
+          {
+            "node": "Init IG Poll",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init IG Poll": {
+      "main": [
+        [
+          {
+            "node": "IG Created?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IG Created?": {
+      "main": [
+        [
+          {
+            "node": "Wait IG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait IG": {
+      "main": [
+        [
+          {
+            "node": "Check IG Container",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check IG Container": {
+      "main": [
+        [
+          {
+            "node": "Evaluate IG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate IG": {
+      "main": [
+        [
+          {
+            "node": "IG State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IG State": {
+      "main": [
+        [
+          {
+            "node": "Publish IG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait IG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish IG": {
+      "main": [
+        [
+          {
+            "node": "Get Permalink",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Permalink": {
+      "main": [
+        [
+          {
+            "node": "Remove Public Copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Public Copy": {
+      "main": [
+        [
+          {
+            "node": "Build Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Success": {
+      "main": [
+        [
+          {
+            "node": "Notify Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Success": {
+      "main": [
+        [
+          {
+            "node": "Cleanup Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject Answer": {
+      "main": [
+        [
+          {
+            "node": "Reject Mark",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject Mark": {
+      "main": [
+        [
+          {
+            "node": "Cleanup Reject",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Timeout Mark": {
+      "main": [
+        [
+          {
+            "node": "Cleanup Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Failure Message": {
+      "main": [
+        [
+          {
+            "node": "Notify Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Failure": {
+      "main": [
+        [
+          {
+            "node": "Failure Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "rfErrorWf0000001",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -1,0 +1,13 @@
+# Secrets — never commit
+.env
+*.log
+
+# Runtime data (n8n DB, rendered videos, purffle data, caches)
+data/
+supabase/.temp/
+vendor/purffle-shorts/.git/
+
+# OS / editor
+.DS_Store
+__pycache__/
+*.zip

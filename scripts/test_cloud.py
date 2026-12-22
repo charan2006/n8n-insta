@@ -1,0 +1,371 @@
+"""Exercise the cloud approval boundary and recovery with no live service calls."""
+import hashlib
+import io
+import json
+from datetime import datetime, timedelta
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cloud"))
+import delivery
+import server
+
+
+class ApprovalTest(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(server, "STATE", Path(folder)))
+        self.enterContext(patch.object(server, "LIVE", True))
+        self.enterContext(patch.dict(os.environ, TELEGRAM_CHAT_ID="123", IG_USER_ID="456",
+                                     SUPABASE_URL="https://example.invalid", SUPABASE_SERVICE_KEY="test",
+                                     SUPABASE_BUCKET="test"))
+        self.enterContext(patch.object(delivery, "telegram"))
+        self.enterContext(patch.object(delivery.time, "sleep"))
+        self.http = self.enterContext(patch.object(delivery, "requests"))
+        self.graph = self.enterContext(patch.object(delivery, "graph"))
+        self.graph.side_effect = [{"id": "container"}, {"status_code": "FINISHED"},
+                                  {"id": "media"}, {"permalink": "https://example.invalid/reel"}]
+        server.recover()
+        self.video = Path(folder) / "one.mp4"
+        self.video.write_bytes(b"reviewed file")
+        digest = hashlib.sha256(self.video.read_bytes()).hexdigest()
+        with server.database() as db:
+            db.execute("""INSERT INTO jobs(id, message, status, digest, caption, deadline)
+                       VALUES ('one',77,'waiting',?,'Test',?)""", (digest, int(time.time()) + 90))
+
+    def decide(self, action="approve", user=123, chat=123, message=77):
+        server.decide({"from": {"id": user}, "message": {"chat": {"id": chat}, "message_id": message},
+                       "data": action + ":one"})
+        self.assertTrue(server.LOCK.acquire(timeout=5))
+        server.LOCK.release()
+        return server.lookup("one")["status"]
+
+    def test_only_owner_and_original_message(self):
+        for invalid in [{"user": 1}, {"chat": 2}, {"message": 3}, {"action": "other"}]:
+            self.assertEqual(self.decide(**invalid), "waiting")
+        self.http.post.assert_not_called()
+        self.graph.assert_not_called()
+
+    def test_rejection_final(self):
+        self.assertEqual(self.decide("reject"), "rejected")
+        self.assertEqual(self.decide(), "rejected")
+        self.http.post.assert_not_called()
+        self.assertFalse(self.video.exists())
+
+    def test_expired(self):
+        server.write("one", deadline=0)
+        self.assertEqual(self.decide(), "expired")
+        self.http.post.assert_not_called()
+
+    def test_content_substitution(self):
+        self.video.write_bytes(b"changed file")
+        self.assertEqual(self.decide(), "failed")
+        self.http.post.assert_not_called()
+
+    def test_publish_once_and_cleanup(self):
+        self.assertEqual(self.decide(), "posted")
+        self.assertEqual(self.decide(), "posted")
+        self.assertEqual(server.lookup("one")["media"], "media")
+        self.assertEqual(self.graph.call_count, 4)
+        self.http.delete.assert_called_once()
+
+    def test_lost_publish_response(self):
+        self.graph.side_effect = [{"id": "container"}, {"status_code": "FINISHED"}, TimeoutError()]
+        self.assertEqual(self.decide(), "uncertain")
+        server.recover()
+        self.assertEqual(self.decide(), "uncertain")
+        self.assertEqual(self.graph.call_count, 3)
+
+    def test_restart_after_send(self):
+        server.write("one", status="publishing", decision="approve")
+        server.recover()
+        self.assertEqual(self.decide(), "uncertain")
+        self.graph.assert_not_called()
+
+    def test_queued_daily_job_survives_restart_and_is_unique(self):
+        key = "daily-2026-12-23"
+        params = {"topic": "How does Wi-Fi work?"}
+        self.assertEqual(server.enqueue(key, params)[0], 202)
+        self.assertTrue(server.enqueue(key, params)[1]["duplicate"])
+        server.recover()
+        self.assertEqual(server.lookup(key)["status"], "queued")
+        sent = threading.Event()
+
+        def rendered(job):
+            self.assertEqual(job["id"], key)
+            server.write(key, stage="qc")
+
+        def preview(job, path):
+            sent.set()
+            return {"message_id": 99, "date": int(time.time())}
+
+        with patch.object(server, "render", rendered), patch.object(delivery, "preview", preview):
+            server.write("one", deadline=0)
+            server.dispatch()
+            self.assertTrue(sent.wait(5))
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.lookup(key)["status"], "waiting")
+            self.assertEqual(server.lookup(key)["message"], 99)
+        self.graph.assert_not_called()
+
+    def test_series_calendar_across_month_and_year(self):
+        first = datetime(2026,12,23,8,tzinfo=server.IST)
+        self.assertEqual(server.daily(first-timedelta(minutes=1)), (200, {"early":True}))
+        slots = []
+        for i in range(12):
+            day = first+timedelta(days=i)
+            code, result = server.daily(day)
+            self.assertEqual(code,202)
+            self.assertTrue(server.daily(day+timedelta(minutes=10))[1]["duplicate"])
+            row = server.lookup(result["id"])
+            slots.append((row["series_no"],row["part"]))
+            server.write(row["id"], status="rejected",message=i+100)
+            if i == 3:
+                server.recover()
+        self.assertEqual(slots, [(i//5,i%5+1) for i in range(12)])
+        self.assertEqual(len({server.episodes.concept(i)[1] for i in range(12)}),12)
+        self.assertTrue(all(server.episodes.concept(i)[1]!=server.episodes.concept(i+1)[1] for i in range(25)))
+
+    def test_failed_render_and_manual_request_do_not_advance_episode(self):
+        now = datetime(2026,12,23,8,tzinfo=server.IST)
+        _, result = server.daily(now)
+        server.write(result["id"], status="failed")
+        server.enqueue("manual-77",{"topic":"Extra request"})
+        self.assertEqual(server.series_slot()["part"],1)
+        _, retry = server.daily(now+timedelta(days=1))
+        self.assertEqual(server.lookup(retry["id"])["part"],1)
+
+    def test_failed_earlier_day_does_not_leave_a_gap_in_the_queue(self):
+        now = datetime(2026,12,23,8,tzinfo=server.IST)
+        _, first = server.daily(now)
+        _, second = server.daily(now+timedelta(days=1))
+        server.write(first["id"],status="failed")
+        server.write("one",status="rejected")
+        with patch.object(server,"render") as render, patch.object(delivery,"preview") as preview:
+            preview.return_value = {"message_id":100,"date":int(time.time())}
+            server.dispatch()
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(render.call_args.args[0]["part"],1)
+            self.assertEqual(server.lookup(second["id"])["status"],"waiting")
+        self.graph.assert_not_called()
+
+    def offer(self):
+        day = (datetime.now(server.IST)+timedelta(days=1)).replace(hour=8,minute=0,second=0)
+        data = dict(part=1,day=day.date().isoformat(),message=14,seconds=19.5,
+                    digest=hashlib.sha256(self.video.read_bytes()).hexdigest())
+        original = dict(message_id=14,chat={"id":123},video=dict(width=1080,height=1920,file_size=13,file_id="test"))
+        def telegram(method,**params):
+            if method=="sendMessage":
+                return dict(message_id=25,reply_to_message=original)
+            if method=="getFile":
+                return {"file_path":"test"}
+            if method=="editMessageReplyMarkup":
+                return {"reply_markup":json.loads(params["reply_markup"])}
+        self.http.get.return_value.__enter__.return_value.iter_content.return_value = [self.video.read_bytes()]
+        with patch.dict(os.environ,TELEGRAM_BOT_TOKEN="test"),patch.object(delivery,"telegram",telegram),server.database() as db:
+            self.assertEqual(server.advance.offer(db,server.STATE,data)[0],201)
+            self.assertEqual(server.advance.offer(db,server.STATE,data)[0],200)
+        return day
+
+    def early(self, day,action="book",message=25,user=123):
+        return server.decide({"from":{"id":user},"message":{"chat":{"id":123},"message_id":message},
+                              "data":action+":"+day.date().isoformat()})
+
+    def test_schedule_then_release_only_once_on_correct_day(self):
+        day = self.offer()
+        self.assertEqual(self.early(day,user=111),"Unauthorized")
+        self.assertIn("no longer",self.early(day,message=44))
+        self.assertIn("scheduled",self.early(day))
+        self.assertIn("no longer",self.early(day,"skip"))
+        server.recover()
+        self.assertEqual(server.series_slot()["part"],1)
+        self.assertEqual(server.daily(day-timedelta(minutes=1))[1],{"early":True})
+        self.graph.assert_not_called()
+        server.write("one",status="rejected")
+        with patch.object(server,"datetime") as clock,patch.object(server,"render") as render:
+            clock.now.return_value=day
+            _,result=server.daily(day)
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertTrue(server.daily(day+timedelta(minutes=10))[1]["duplicate"])
+            render.assert_not_called()
+        self.assertEqual(server.lookup(result["id"])["status"],"posted")
+        self.assertEqual(self.graph.call_count,4)
+        self.assertEqual(server.series_slot()["part"],2)
+
+    def test_advance_rejection_skips_exactly_one_slot(self):
+        day=self.offer()
+        self.assertIn("rejected",self.early(day,"skip"))
+        self.assertIn("no longer",self.early(day))
+        _,result=server.daily(day)
+        self.assertEqual(server.lookup(result["id"])["status"],"rejected")
+        self.assertEqual(server.series_slot()["part"],2)
+        self.graph.assert_not_called()
+
+    def test_move_approved_video_today_consumes_tomorrow_only_once(self):
+        day=self.offer()
+        now=day-timedelta(days=1)
+        data=dict(day=day.date().isoformat(),message=25,digest=server.lookup("one")["digest"])
+        server.write("one",status="rejected")
+        self.assertEqual(server.move_to_today(data,now)[0],409)
+        self.assertIn("scheduled",self.early(day))
+        self.assertEqual(server.move_to_today(dict(data,message=26),now)[0],409)
+        with patch.object(server,"datetime") as clock, patch.object(server,"render") as render:
+            clock.now.return_value=now
+            code,result=server.move_to_today(data,now)
+            self.assertEqual(code,202)
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.lookup(result["id"])["status"],"posted")
+            self.assertEqual(server.move_to_today(data,now)[0],409)
+            self.assertTrue(server.daily(now)[1]["duplicate"])
+            self.assertTrue(server.daily(day)[1]["already_moved"])
+            self.assertTrue(server.daily(day+timedelta(minutes=10))[1]["already_moved"])
+            render.assert_not_called()
+        self.assertEqual(self.graph.call_count,4)
+        self.assertEqual(server.series_slot()["part"],2)
+
+    def test_lapsed_advance_offer_requires_new_review(self):
+        day=self.offer()
+        with server.database() as db:
+            db.execute("UPDATE advance SET deadline=0")
+        self.assertIn("no longer",self.early(day))
+        server.expire()
+        self.assertFalse(server.advance.media(server.STATE,day.date().isoformat()).exists())
+        _,result=server.daily(day)
+        job=server.lookup(result["id"])
+        self.assertEqual(job["status"],"queued")
+        self.assertIsNone(job["decision"])
+        self.assertIsNone(job["message"])
+        self.graph.assert_not_called()
+
+    def test_close_gap_preserves_approvals_media_and_open_buttons(self):
+        first=self.offer()
+        today=first-timedelta(days=1)
+        self.early(first)
+        with server.database() as db:
+            db.execute("UPDATE advance SET claimed=1 WHERE part=1")
+            db.execute("""INSERT INTO jobs(id,part,series_no,message,status,media)
+                          VALUES(?,1,0,25,'posted','confirmed')""",("daily-"+today.date().isoformat(),))
+            for part in range(2,6):
+                day=(today+timedelta(days=part)).date().isoformat()
+                video=server.advance.media(server.STATE,day)
+                video.write_bytes(f"part {part}".encode())
+                db.execute("""INSERT INTO advance(day,run_day,part,message,deadline,status,digest)
+                              VALUES(?,?,?,?,unixepoch()+3600,?,?)""",
+                           (day,day,part,24+part,"scheduled" if part<5 else "open",
+                            hashlib.sha256(video.read_bytes()).hexdigest()))
+        for _ in range(2):
+            with server.database() as db:
+                code,res=server.advance.close_gap(db,server.STATE,today.date(),"confirmed")
+                self.assertEqual(code,200)
+                self.assertEqual([r["status"] for r in res["calendar"]],["scheduled"]*3+["open"])
+        server.recover()
+        new_day=(today+timedelta(days=4)).date().isoformat()
+        self.assertIn(server.advance.label(new_day),self.early(today+timedelta(days=5),message=29))
+        for part in range(2,6):
+            run=today+timedelta(days=part-1)
+            code,result=server.daily(run)
+            self.assertEqual(code,202)
+            job=server.lookup(result["id"])
+            self.assertEqual((job["part"],job["status"],job["message"]),(part,"ready",24+part))
+            self.assertEqual((server.STATE/(job["id"]+".mp4")).read_bytes(),f"part {part}".encode())
+            self.assertTrue(server.daily(run+timedelta(minutes=10))[1]["duplicate"])
+        _,result=server.daily(today+timedelta(days=5))
+        self.assertEqual(server.lookup(result["id"])["topic"],"AI Kitchen · Part 1/5")
+        self.graph.assert_not_called()
+
+    def evening_offer(self, day, part=1):
+        key="early-"+day.date().isoformat()
+        video=server.STATE/(key+".mp4")
+        video.write_bytes(b"evening master")
+        digest=hashlib.sha256(video.read_bytes()).hexdigest()
+        with server.database() as db:
+            db.execute("""INSERT INTO jobs(id,series_no,part,status,deadline,message,digest,caption)
+                VALUES(?,-1,?,'offered',?,99,?,'Test')""",(key,part,int(day.timestamp())+5400,digest))
+        return key
+
+    def test_independent_evening_release_after_restart(self):
+        day=datetime(2026,12,22,13,30,tzinfo=server.IST)
+        key=self.evening_offer(day)
+        noon=day.replace(hour=12)
+        self.assertEqual(server.evening(noon)[1],{"early":True})
+        self.assertIn("no longer",server.decide_evening(key,"approve",123,day))
+        self.assertIn("scheduled",server.decide_evening(key,"approve",99,day))
+        server.recover()
+        self.assertEqual(server.lookup(key)["status"],"scheduled")
+        self.assertEqual(server.series_slot()["part"],1)
+        self.assertEqual(server.evening_slot(day)["part"],2)
+        self.assertTrue(server.evening(day.replace(hour=18))[1]["duplicate"])
+        self.graph.assert_not_called()
+        due=day.replace(hour=19,minute=0)
+        with patch.object(server,"datetime") as clock:
+            clock.now.return_value=due
+            self.assertTrue(server.LOCK.acquire(timeout=5))  # First release wake loses a race.
+            self.assertEqual(server.evening(due)[0],202)
+            self.assertEqual(server.lookup(key)["status"],"ready")
+            server.LOCK.release()
+            self.assertEqual(server.evening(due+timedelta(minutes=10))[0],202)
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertTrue(server.evening(due+timedelta(minutes=20))[1]["duplicate"])
+        self.assertEqual(server.lookup(key)["status"],"posted")
+        self.assertEqual(server.lookup("one")["status"],"waiting")
+        self.assertEqual(self.graph.call_count,4)
+
+    def test_future_approval_cannot_post_now_and_rejection_is_final(self):
+        day=datetime(2026,12,22,13,30,tzinfo=server.IST)
+        tomorrow=day+timedelta(days=1)
+        key=self.evening_offer(tomorrow,2)
+        self.assertIn("Invalid",server.decide_evening(key,"now",99,day))
+        self.assertIn("rejected",server.decide_evening(key,"reject",99,day))
+        self.assertIn("no longer",server.decide_evening(key,"approve",99,day))
+        self.assertTrue(server.evening(tomorrow.replace(hour=19))[1]["duplicate"])
+        self.assertEqual(server.evening_slot(day)["part"],1)
+        self.graph.assert_not_called()
+
+    def test_evening_launch_upload_and_expired_fresh_review(self):
+        day=datetime.now(server.IST).replace(hour=13,minute=0)
+        data=self.video.read_bytes()
+        digest=hashlib.sha256(data).hexdigest()
+        with patch.object(server,"datetime") as clock,patch.object(server,"inspect_video") as qc,patch.object(delivery,"preview") as send:
+            clock.now.return_value=day
+            send.return_value=dict(message_id=88,date=int(day.timestamp()),reply_markup=True)
+            qc.return_value=dict(digest=digest,bytes=len(data),seconds=18,caption="test")
+            for expected in (201,200):
+                code,result=server.evening_preview(1,day.date().isoformat(),digest,io.BytesIO(data),len(data))
+                self.assertEqual(code,expected)
+            send.assert_called_once()
+        key=result["id"]
+        late=day.replace(hour=18,minute=30)
+        self.assertIn("no longer",server.decide_evening(key,"approve",88,late))
+        _,fresh=server.evening(late)
+        self.assertNotEqual(fresh["id"],key)
+        self.assertEqual(server.lookup(fresh["id"])["series_no"],-1)
+        self.assertIsNone(server.lookup(fresh["id"])["decision"])
+        self.graph.assert_not_called()
+
+    def test_evening_calendar_independent_after_two_cycles(self):
+        day=datetime(2026,12,22,18,30,tzinfo=server.IST)
+        for i in range(12):
+            when=day+timedelta(days=i)
+            code,result=server.evening(when)
+            self.assertEqual(code,202)
+            self.assertTrue(server.evening(when+timedelta(minutes=10))[1]["duplicate"])
+            row=server.lookup(result["id"])
+            self.assertEqual((row["series_no"],row["part"]),(-1-i//5,i%5+1))
+            server.write(result["id"],status="rejected",message=100+i)
+        self.assertEqual(server.series_slot()["part"],1)
+        self.graph.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

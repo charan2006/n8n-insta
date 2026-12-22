@@ -1,0 +1,105 @@
+name: reel-factory
+
+services:
+  # ── n8n (self-hosted Community) + ffmpeg for reel finalisation ─────────────
+  n8n:
+    build:
+      context: ./n8n
+    image: reel-factory-n8n:local
+    container_name: reel-factory-n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    env_file:
+      - .env
+    environment:
+      GENERIC_TIMEZONE: Asia/Kolkata
+      TZ: Asia/Kolkata
+      N8N_HOST: localhost
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http
+      N8N_WEBHOOK_URL: http://localhost:5678/
+      N8N_SECURE_COOKIE: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+      NODES_EXCLUDE: "[]"
+      # Long-running executions: render poll (20 min) + approval (90 min) + IG poll
+      EXECUTIONS_TIMEOUT: "-1"
+      # Short waits retain a worker. Leave room for queue notifications.
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "5"
+      # Lets Code nodes use require('fs') for the cross-execution lock + heartbeat
+      NODE_FUNCTION_ALLOW_BUILTIN: fs
+      # Read/Write Files from Disk (Read Final Video, Read Video For Upload) may only touch /files
+      # (n8n's default is ~/.n8n-files, which would reject /files/out/<requestId>.mp4)
+      N8N_RESTRICT_FILE_ACCESS_TO: "/files/out"
+      # Derived endpoints (override in .env for mock tests)
+      TELEGRAM_API_BASE: ${TELEGRAM_API_BASE:-https://api.telegram.org}
+      IG_GRAPH_BASE: ${IG_GRAPH_BASE:-https://${IG_GRAPH_HOST:-graph.instagram.com}/${IG_GRAPH_VERSION:-v27.0}}
+      REEL_RENDER_TIMEOUT_MIN: ${REEL_RENDER_TIMEOUT_MIN:-20}
+      REEL_IG_TIMEOUT_MIN: ${REEL_IG_TIMEOUT_MIN:-10}
+      PURFFLE_URL: ${PURFFLE_URL:-http://purffle:8765}
+      FILES_DIR: /files
+      SCRIPTS_DIR: /opt/scripts
+    volumes:
+      - n8n_home:/home/node/.n8n
+      - ./data/out:/files/out
+      - ./data/state:/files/state
+      - ./data/work:/files/work
+      - ./scripts:/opt/scripts:ro
+      - ./workflows:/workflows:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - purffle
+
+  # ── PurffleShorts (Engine A renderer) — built locally for Apple Silicon ─────
+  purffle:
+    build:
+      context: ./vendor/purffle-shorts
+    image: reel-factory-purffle:local
+    container_name: reel-factory-purffle
+    restart: unless-stopped
+    command: ["studio", "--host", "0.0.0.0", "--no-browser"]
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      TZ: Asia/Kolkata
+      STUDIO_TOKEN: ${STUDIO_TOKEN:?Set STUDIO_TOKEN in .env — see .env.example}
+      DATA_DIR: /work/data
+      OUTPUT_DIR: /work/output
+      LLM_PROVIDER: gemini
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL-gemini-3.1-flash-lite}
+      SCRIPT_REVIEW: "off"
+      LANGUAGE: ${REEL_LANGUAGE:-hi}
+      CAPTION_LANGUAGE: en
+      SCRIPT_STYLE: ${REEL_DEFAULT_STYLE:-facts}
+      TARGET_SECONDS: ${REEL_DEFAULT_DURATION:-30}
+      TTS_ENGINE: edge
+      TTS_VOICE: ${REEL_TTS_VOICE:-}
+      ASPECT: "9:16"
+      FPS: "30"
+      PEXELS_API_KEY: ${PEXELS_API_KEY:-}
+      PIXABAY_API_KEY: ${PIXABAY_API_KEY:-}
+      VISUAL_SOURCES: animation
+      ANIMATION_ENGINE: studio3d
+      CAPTION_MAX_WORDS: "4"
+      MEDIA_DIR: /work/media
+      UPLOAD: "false"
+      CAPTION_STYLE: bold
+      CAPTION_POSITION: lower
+      CAPTION_EMPHASIS: "true"
+      CAPTION_EMOJI: "false"
+      WATERMARK: ${REEL_WATERMARK:-off}
+      END_CTA: ""
+      SOUND_EFFECTS: "true"
+      KEEP_VIDEOS: "true"
+      CHECK_UPDATES: "false"
+    volumes:
+      - ./data/purffle:/work
+
+volumes:
+  n8n_home:

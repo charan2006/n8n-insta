@@ -1,0 +1,182 @@
+{
+  "id": "rfErrorWf0000001",
+  "name": "Reel Factory — Error Alerts",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ef-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function redact(text) {\n  for (const key of ['TELEGRAM_BOT_TOKEN','SUPABASE_SERVICE_KEY','IG_ACCESS_TOKEN','STUDIO_TOKEN','GEMINI_API_KEY','PEXELS_API_KEY','PIXABAY_API_KEY']) {\n    const secret = $env[key];\n    if (secret) text = text.split(secret).join('[redacted]');\n  }\n  return text;\n}\nfunction flatten(v, depth = 0) {\n  if (v == null || depth > 4) return '';\n  if (typeof v === 'string') return v;\n  if (typeof v === 'number' || typeof v === 'boolean') return String(v);\n  if (Array.isArray(v)) return v.map((x) => flatten(x, depth + 1)).filter(Boolean).join('; ');\n  if (typeof v === 'object') {\n    const parts = [];\n    for (const k of ['error_user_msg', 'error_user_title', 'description', 'message', 'rawErrorMessage', 'errorMessage', 'error', 'reason', 'details', 'response']) {\n      if (v[k] != null) {\n        const s = flatten(v[k], depth + 1);\n        if (s) parts.push(s);\n      }\n    }\n    if (!parts.length) {\n      try { return JSON.stringify(v); } catch (e) { return String(v); }\n    }\n    return [...new Set(parts)].join(' | ');\n  }\n  return String(v);\n}\n\nconst fs = require('fs');\nconst payload = $input.first().json || {};\nconst execution = payload.execution || {};\nconst workflow = payload.workflow || {};\nconst executionId = String(execution.id ?? '');\nconst nodeName = execution.lastNodeExecuted || 'unknown node';\nconst errorMessage = redact(flatten(execution.error || 'Unknown error')).replace(/\\s+/g, ' ').trim().slice(0, 1200);\nconst workflowLabel = [workflow.name || 'workflow', workflow.id ? `(${workflow.id})` : ''].join(' ').trim();\n\n// If the failed execution owned the reel lock, release it so the next reel is not blocked.\nlet lockReleased = false;\nlet lockOwner = '';\ntry {\n  const LOCK = '/files/state/reel.lock';\n  const owner = JSON.parse(fs.readFileSync(LOCK + '/owner.json', 'utf8'));\n  lockOwner = String(owner.executionId || '');\n  if (executionId && lockOwner === executionId) {\n    fs.rmSync(LOCK, { recursive: true, force: true });\n    lockReleased = true;\n  }\n} catch (e) { /* no lock, or not owned by this execution */ }\n\nconst lines = [\n  '🚨 n8n workflow error',\n  `Workflow: ${workflowLabel}`,\n  `Node: ${nodeName}`,\n  `Execution: ${executionId || '?'}${execution.url ? ` — ${execution.url}` : ''}`,\n  `Error: ${errorMessage || 'Unknown error'}`,\n];\nif (lockReleased) lines.push('🔓 Reel lock released.');\nif (!lockReleased && lockOwner) lines.push(`⚠️ Reel lock still held by execution ${lockOwner} — it will be taken over automatically after 15 min without a heartbeat (or remove data/state/reel.lock).`);\n\nreturn [{ json: {\n  chatId: String($env.TELEGRAM_CHAT_ID || '').trim(),\n  canNotify: !!(String($env.TELEGRAM_BOT_TOKEN || '').trim() && String($env.TELEGRAM_CHAT_ID || '').trim() && $env.TELEGRAM_API_BASE),\n  executionId,\n  lockReleased,\n  lockOwner,\n  message: lines.join('\\n'),\n} }];\n"
+      },
+      "id": "ef-build",
+      "name": "Build Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.canNotify ? 0 : 1 }}",
+        "options": {}
+      },
+      "id": "ef-gate",
+      "name": "Can Notify?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TELEGRAM_API_BASE }}/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chatId }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.message }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "ef-send",
+      "name": "Send Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        -120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "ef-sent",
+      "name": "Alert Sent",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        -120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "ef-skip",
+      "name": "No Telegram Credentials",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        720,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🚨 Reel Factory error alerts\nTriggered when an **unhandled** error stops a Reel Factory execution (handled failures already send their own ❌ Telegram message from the main workflow).\n\n1. Builds an alert from `execution.error` + `lastNodeExecuted`.\n2. If the failed execution owned `/files/state/reel.lock` (matched via `owner.json.executionId`), removes it so the next reel can start immediately; otherwise the 15-min stale takeover handles it.\n3. Sends the alert to `TELEGRAM_CHAT_ID` when Telegram credentials are present.",
+        "height": 360,
+        "width": 720,
+        "color": 3
+      },
+      "id": "ef-note",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -420
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alert": {
+      "main": [
+        [
+          {
+            "node": "Can Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Alert": {
+      "main": [
+        [
+          {
+            "node": "Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can Notify?": {
+      "main": [
+        [
+          {
+            "node": "Send Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Telegram Credentials",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
