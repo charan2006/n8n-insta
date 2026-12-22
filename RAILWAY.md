@@ -16,6 +16,22 @@ For an optional advance review of the first five evening masters, export with `-
 
 Operators can issue a launch offer with `python3 scripts/cloud.py "$HOST" advance --part 1 --message VIDEO_MESSAGE_ID` after exporting the five masters and sending the album to the configured private chat. Use each original Telegram video message ID with its matching part on the same day, before the first daily episode. Part 1 is tomorrow; Part 5 is five days from today. Railway retrieves the replied-to video from Telegram, checks it against the local master hash, and then enables the buttons. No public media URL is needed for review.
 
+### Chintu & Bot
+
+Episode 1 has **Post now** and **Reject**. The first card expires after 90 minutes or at the end of the launch day in India, whichever comes first. Episodes 2–7 have separate dated buttons for 5 PM IST on the following six days. Approve each before its stated slot. A rejection or expiry skips only that episode. Check `/status` for decisions and published links.
+
+After deploying the worker, run on launch day:
+
+```sh
+python3 scripts/chintu_export.py --render-missing
+python3 scripts/cloud_schedule.py chintu --domain "$HOST"
+python3 scripts/cloud.py "$HOST" chintu-review
+```
+
+The operator uploads private, pre-rendered files to `/chintu-preview`. The first card fixes the launch date. To resume a partial upload use `chintu-review --day YYYY-MM-DD --part N` with the original launch date. The persistent keys `chintu-s1-p1` through `chintu-s1-p7` prevent duplicates. Each callback must come from the owner on the original Telegram message. Approval of Episode 1 queues it immediately. The other approved files wait on the Railway volume; no Mac, local poller or render is needed for publication.
+
+Supabase `reel-factory-chintu` calls `/chintu-release` at 11:30 UTC (17:00 IST) with duplicate-safe wakes at 17:05 and 17:15 IST. The SQL date filter limits HTTP requests to the six release dates. The worker skips stale releases at 18:00 IST, verifies the reviewed hash before upload and shares the existing single-publish barrier. The comedy track has its own duration range and does not advance either tutorial calendar.
+
 ### Creator Circle rapid launch
 
 **Creator Circle** is a separate seven-part 3D launch series. Every part is exactly 20 seconds, with Hindi narration and English burned-in captions, Instagram descriptions and Telegram copy. Approved parts release one every 30 minutes at **6:00, 6:30, 7:00, 7:30, 8:00, 8:30 and 9:00 PM IST**. The regular 18:30 evening preview and 19:00 evening release stay independent and keep running in parallel.

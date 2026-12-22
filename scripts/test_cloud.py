@@ -367,6 +367,7 @@ class ApprovalTest(unittest.TestCase):
         self.graph.assert_not_called()
 
     def burst_preview(self, part, day, text=b"burst master"):
+        self.enterContext(patch.object(server.time, "time", return_value=day.timestamp()))
         fake = type("Clock", (datetime,), {"now": classmethod(lambda cls, tz=None: day.replace(tzinfo=None) if tz is None else day.astimezone(tz))})
         digest = hashlib.sha256(text).hexdigest()
         message = 300 + part
@@ -482,6 +483,79 @@ class ApprovalTest(unittest.TestCase):
         buttons = json.loads(tg.call_args.kwargs["reply_markup"])["inline_keyboard"]
         self.assertEqual(buttons[0][0]["callback_data"], "approve:" + key)
         self.assertEqual(server.burst_retime((day + timedelta(days=1)).date().isoformat(), day), (400, {}))
+
+    def comedy_offer(self, part):
+        data = b"checked video"
+        digest = hashlib.sha256(data).hexdigest()
+        today = datetime.now(server.IST).date().isoformat()
+        delivery.telegram.return_value = {"message_id":400+part,"reply_markup":True}
+        with patch.object(server,"inspect_video",return_value=dict(digest=digest,seconds=24.3,bytes=len(data))):
+            code,result = server.chintu_preview(part,today,digest,io.BytesIO(data),len(data))
+        self.assertEqual(code,201)
+        args = delivery.telegram.call_args.kwargs
+        buttons = json.loads(args["reply_markup"])["inline_keyboard"]
+        self.assertEqual(len(buttons),1)
+        self.assertEqual(buttons[0][0]["callback_data"],"approve:"+result["id"])
+        self.assertIn("Post now" if part==1 else "5 PM IST", args["caption"])
+        return result["id"]
+
+    def comedy_decide(self, part, action="approve", user=123, message=None):
+        return server.decide({"from":{"id":user}, "message":{"chat":{"id":123},
+                              "message_id":message or 400+part}, "data":f"{action}:chintu-s1-p{part}"})
+
+    def test_comedy_immediate_requires_owner_and_matching_card(self):
+        first = self.comedy_offer(1)
+        self.assertEqual(self.comedy_decide(1,user=555),"Unauthorized")
+        self.assertIn("no longer",self.comedy_decide(1,message=402))
+        self.assertEqual(server.lookup(first)["status"],"offered")
+        self.graph.assert_not_called()
+        self.assertIn("immediate",self.comedy_decide(1))
+        self.assertTrue(server.LOCK.acquire(timeout=5))
+        server.LOCK.release()
+        self.assertEqual(server.lookup(first)["status"],"posted")
+        self.assertIn("no longer",self.comedy_decide(1))
+        self.assertEqual(self.graph.call_count,4)
+        self.assertEqual(server.lookup("one")["status"],"waiting")
+
+    def test_comedy_calendar_approval_restart_and_cold_start(self):
+        today = datetime.now(server.IST)
+        self.comedy_offer(1)
+        for part in range(2,8):
+            key = self.comedy_offer(part)
+            when = (today+timedelta(days=part-1)).replace(hour=17,minute=0,second=0,microsecond=0)
+            self.assertEqual(server.lookup(key)["scheduled_at"],int(when.timestamp()))
+        self.assertEqual(server.series_slot()["part"],1)
+        self.assertEqual(server.evening_slot()["part"],1)
+        self.assertIn("scheduled",self.comedy_decide(2))
+        server.recover()
+        due = server.lookup("chintu-s1-p2")["scheduled_at"]
+        with patch.object(server.time,"time",return_value=due-1):
+            self.assertEqual(server.chintu_release()[0],200)
+            self.assertIn("no longer",self.comedy_decide(1))
+            self.graph.assert_not_called()
+        with patch.object(server.time,"time",return_value=due+300):
+            self.assertEqual(server.chintu_release()[0],202)
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.chintu_release()[0],200)
+            self.assertEqual(server.lookup("chintu-s1-p2")["status"],"posted")
+        self.assertEqual(self.graph.call_count,4)
+
+    def test_comedy_skip_rejection_expiry_and_stale_release(self):
+        first, second, third = [self.comedy_offer(i) for i in range(1,4)]
+        self.assertIn("rejected",self.comedy_decide(1,"reject"))
+        self.assertIn("no longer",self.comedy_decide(1))
+        self.assertIn("scheduled",self.comedy_decide(3))
+        with patch.object(server.time,"time",return_value=server.lookup(second)["deadline"]):
+            self.assertIn("no longer",self.comedy_decide(2))
+            server.chintu_release()
+            self.assertEqual(server.lookup(second)["status"],"expired")
+        with patch.object(server.time,"time",return_value=server.lookup(third)["deadline"]+3600):
+            server.chintu_release()
+            self.assertEqual(server.lookup(third)["status"],"expired")
+        for key in (first,second,third):
+            self.assertFalse((server.STATE/(key+".mp4")).exists())
+        self.graph.assert_not_called()
 
     def test_morning_and_evening_tracks_run_in_parallel_each_day(self):
         first=datetime(2026,12,23,8,0,tzinfo=server.IST)

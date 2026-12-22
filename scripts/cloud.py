@@ -74,6 +74,21 @@ def burst_review(domain, part):
     return response.json()
 
 
+def chintu_review(domain,part,day):
+    """Upload the master only; the Telegram owner decides each episode separately."""
+    import requests
+    from chintu_export import checked
+    folder, _, result = checked(part)
+    key = (manage.ROOT/"data/cloud-control.key").read_text().strip()
+    headers = {"Authorization":"Bearer "+key,"Day":day,"Part":str(part),
+               "Digest-Sha256":result["digest"],"Content-Type":"video/mp4"}
+    with (folder/"short.mp4").open("rb") as src:
+        response = requests.post("https://"+domain+"/chintu-preview",headers=headers,data=src,
+                                 timeout=180,allow_redirects=False)
+    response.raise_for_status()
+    return response.json()
+
+
 def admin(domain, route, **body):
     if not re.fullmatch(r"[a-z0-9-]+\.up\.railway\.app", domain):
         raise ValueError("Use the Railway hostname without https://")
@@ -112,7 +127,7 @@ def webhook(domain, enable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("domain")
-    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime"])
+    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime","chintu-review"])
     parser.add_argument("--part",type=int)
     parser.add_argument("--day")
     parser.add_argument("--message",type=int)
@@ -128,6 +143,12 @@ if __name__ == "__main__":
         if not args.part or not 1<=args.part<=5:
             parser.error("Supply --part 1–5")
         print(json.dumps(evening_review(args.domain,args.part)))
+    elif args.action=="chintu-review":
+        if args.part is not None and not 1<=args.part<=7:
+            parser.error("Supply --part 1–7, or omit --part for all seven")
+        day = args.day or datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+        for part in ([args.part] if args.part else range(1,8)):
+            print(json.dumps(chintu_review(args.domain,part,day)),flush=True)
     elif args.action=="burst-review":
         if args.part is not None and not 1<=args.part<=7:
             parser.error("Supply --part 1–7, or omit --part for all seven")

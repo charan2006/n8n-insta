@@ -1,15 +1,26 @@
-# Reel Factory · Five-part AI tutorials with Hindi dialogue and English captions
+# Reel Factory · AI tutorials and animated comedy
 
 Two independent **15–20 second** tutorials a day show people how to use AI without coding. In each five-part story the next prompt builds on the previous result. Dialogue is in Hindi, with English prompts, examples, captions and private Telegram reviews.
 
 | IST | Launch story | Treatment |
 | --- | --- | --- |
 | 8:00 AM | AI Trip Club: plan a weekend trip | Niko and Tara, animated 3D travel postcards |
+| 5:00 PM | Chintu & Bot: seven CS student sketches | 3D character comedy, Hindi dialogue and English punchlines. Episode 1 posts on approval. |
 | 7:00 PM | AI Day Rescue: turn a dictated note into a plan and handle a late start | Mira, illustrated motion graphics, live checklists and animated corrections |
 
 Morning generation starts at 8 AM unless a decision is already on file. Evening generation starts at 6:30 PM for the 7 PM slot. Topics and art direction rotate after five episodes per show. Manual topics are separate.
 
 **Each Reel needs your Telegram approval.** “Post to Instagram” or “Post now instead” starts publication now. A dated Approve button reserves just that video for its listed date. Reject skips the part. An expired button cannot publish. See [advance review](RAILWAY.md#daily-use-from-a-phone) for timing.
+
+### Chintu & Bot
+
+**AI Wrapped**, **Make It Shorter**, **The 2 a.m. Genius**, **Say It Properly**, **Confidently Wrong**, **The Interview** and **No AI Day** run 20–25 seconds each. Chintu wears orange headphones and a varsity jacket. Bot has a speaking LED face and a hovering body. The sketches use audio-driven mouth movement, reaction shots, animated props, English subtitles, and an on-screen follow request so the dialogue ends on the joke.
+
+```sh
+python3 scripts/chintu_export.py --render-missing
+```
+
+Requires the local Docker renderer and FFmpeg described below. The export decodes each master, checks the script, spoken-line subtitles, hash, format and duration, then packages the seven MP4s, SRTs, contact sheets, checksums, Instagram copy and schedule in `data/out/Chintu-and-Bot.zip`. Use `--launch YYYY-MM-DD` to reproduce the original schedule when repackaging. See [cloud launch](RAILWAY.md#chintu--bot) for approvals.
 
 ### Creator Circle rapid series
 

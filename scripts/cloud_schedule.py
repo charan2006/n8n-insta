@@ -26,7 +26,7 @@ def request(host, endpoint):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "enable", "evening", "burst", "disable", "status", "response"))
+    parser.add_argument("action", choices=("check", "enable", "evening", "burst", "chintu", "disable", "status", "response"))
     parser.add_argument("--domain")
     parser.add_argument("--id", type=int)
     args = parser.parse_args()
@@ -35,14 +35,23 @@ def main():
             parser.error("Supply the check request ID")
         print(sql(f"select status_code,timed_out from net._http_response where id={args.id}", True))
         return
-    if args.action in ("check", "enable", "evening", "burst"):
+    if args.action in ("check", "enable", "evening", "burst", "chintu"):
         if not re.fullmatch(r"[a-z0-9-]+\.up\.railway\.app", args.domain or ""):
             parser.error("Supply --domain with the service's Railway hostname")
         if args.action == "check":
             print(sql(request(args.domain, "check-cron")))
             return
         manage.idle()
-        if args.action == "evening":
+        if args.action == "chintu":
+            # Only wake for the six scheduled days following the launch.
+            from datetime import datetime, timedelta
+            from zoneinfo import ZoneInfo
+            first = datetime.now(ZoneInfo("Asia/Kolkata")).date()+timedelta(days=1)
+            last = first+timedelta(days=5)
+            print(sql(f"""SELECT cron.schedule('reel-factory-chintu','30,35,45 11 * * *',
+                      $job${request(args.domain, 'chintu-release')}
+                      WHERE (now() AT TIME ZONE 'Asia/Kolkata')::date BETWEEN '{first}' AND '{last}'$job$)"""))
+        elif args.action == "evening":
             # 18:30/18:40 IST prepare, 19:00/19:10 IST publish only if approved.
             print(sql(f"""SELECT cron.schedule('reel-factory-evening','0,10,30,40 13 * * *',
                      $job${request(args.domain, 'evening')}$job$)"""))
@@ -59,7 +68,7 @@ def main():
                  SELECT cron.schedule('reel-factory-burst','*/5 12-16 * * *',
                  $job${request(args.domain, 'burst-release')}$job$);"""))
     if args.action == "disable":
-        print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening','reel-factory-burst')"))
+        print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening','reel-factory-burst','reel-factory-chintu')"))
     print(sql("select jobname,schedule,active from cron.job where jobname like 'reel-factory-%'", True))
 
 

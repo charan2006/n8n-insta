@@ -23,6 +23,7 @@ import episodes
 import advance
 import evenings
 import burst
+import chintu
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -68,7 +69,7 @@ def qc(folder, job=None):
     return inspect_video(video,meta["description"],series)
 
 
-def inspect_video(video,text,series):
+def inspect_video(video,text,series, *, duration_range=(15,20.08)):
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-of", "json",
                                                "-show_format", "-show_streams", str(video)]))
     v, a = probe["streams"]
@@ -77,7 +78,8 @@ def inspect_video(video,text,series):
         stream.seek(0)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     seconds = float(probe["format"]["duration"])
-    if series and (not 15<=seconds<=20.08 or abs(float(a["duration"])-float(v["duration"]))>.08):
+    if series and (not duration_range[0]<=seconds<=duration_range[1]
+                   or abs(float(a["duration"])-float(v["duration"]))>.08):
         raise ValueError("Series duration check failed")
     if not (v["codec_name"] == "h264" and v["width"] == 1080 and v["height"] == 1920
             and v["pix_fmt"] == "yuv420p" and v["r_frame_rate"] == "30/1"
@@ -140,7 +142,11 @@ def process(key):
     try:
         job = lookup(key)
         if job["status"] == "approved" and LIVE:
-            if key.startswith(("evening-","early-")):
+            if key.startswith("chintu-"):
+                if not chintu_window(job, int(time.time())):
+                    write(key, status="expired")
+                    return
+            elif key.startswith(("evening-","early-")):
                 now = datetime.now(IST)
                 if key[-10:]!=now.date().isoformat() or (now.hour<19 and job["stage"]!="immediate"):
                     raise ValueError("Outside approved evening")
@@ -194,7 +200,7 @@ def dispatch():
                                 ORDER BY status='ready' DESC,created,rowid LIMIT 1""").fetchone()
             if not job:
                 return
-            if (not (job["status"]=="ready" and job["id"].startswith(("early-","evening-","burst-")))
+            if (not (job["status"]=="ready" and job["id"].startswith(("early-","evening-","burst-","chintu-")))
                     and db.execute("SELECT 1 FROM jobs WHERE status='waiting'").fetchone()):
                 return
             key = job["id"]
@@ -288,8 +294,12 @@ def series_sample():
 def expire():
     with database() as db:
         advance.expire(db,STATE)
-        rows = db.execute("UPDATE jobs SET status='expired' WHERE status IN ('waiting','offered') AND deadline<=? RETURNING id",
-                          (int(time.time()),)).fetchall()
+        now = int(time.time())
+        rows = db.execute("""UPDATE jobs SET status='expired'
+                            WHERE (status IN ('waiting','offered') AND deadline<=?)
+                            OR (id LIKE 'chintu-%' AND status IN ('scheduled','ready')
+                                AND COALESCE(scheduled_at+3600,deadline)<=?) RETURNING id""",
+                          (now,now)).fetchall()
     for row in rows:
         (STATE / (row["id"] + ".mp4")).unlink(missing_ok=True)
         if LIVE and not row["id"].startswith(("early-","burst-")):
@@ -431,6 +441,27 @@ def burst_preview(part, day, digest, stream, size):
             or now>=burst_when(day,part) or not 0<size<25_000_000):
         return 400,{}
     key=f"burst-{day}-p{part}"
+    return offer_master(key,part,digest,stream,size,now,int(burst_when(day,part).timestamp()))
+
+
+def chintu_preview(part, day, digest, stream, size):
+    """Use one immutable launch calendar per season, even if uploads are retried."""
+    now = datetime.now(IST)
+    if not 1<=part<=chintu.TOTAL or not 0<size<40_000_000:
+        return 400, {}
+    first = lookup("chintu-s1-p1")
+    launch = datetime.fromtimestamp(first["created"],IST) if first else now
+    if day!=launch.date().isoformat() or (part!=1 and not first):
+        return 409, {"error":"Check launch date and upload Episode 1 first"}
+    when = launch.replace(hour=17,minute=0,second=0,microsecond=0)+timedelta(days=part-1)
+    if part!=1 and now>=when:
+        return 400, {}
+    return offer_master(f"chintu-s1-p{part}",part,digest,stream,size,now,
+                        None if part==1 else int(when.timestamp()))
+
+
+def offer_master(key,part,digest,stream,size,now,scheduled):
+    comedy = key.startswith("chintu-")
     if not LOCK.acquire(blocking=False):
         return 409,{"error":"busy"}
     video=STATE/(key+".mp4")
@@ -449,21 +480,28 @@ def burst_preview(part, day, digest, stream, size):
                     dst.write(chunk)
                     size-=len(chunk)
             delivery.verify({"digest":digest},src)
-            caption=burst.caption(part,burst.BURST[part-1])
-            result=inspect_video(src,caption,True)
-            if abs(float(result["seconds"])-20.0)>.25:
-                raise ValueError("Expected 20 seconds")
+            if comedy:
+                item, total, name, stage = chintu.EPISODES[part-1], chintu.TOTAL, chintu.NAME, "chintu"
+                caption = chintu.caption(part)
+                result = inspect_video(src,caption,True,duration_range=(20,25))
+            else:
+                item, total, name, stage = burst.BURST[part-1], burst_parts(), burst.NAME, "burst"
+                caption=burst.caption(part,item)
+                result=inspect_video(src,caption,True)
+                if abs(float(result["seconds"])-20.0)>.25:
+                    raise ValueError("Expected 20 seconds")
             shutil.copyfile(src,video)
             stored=True
-        scheduled=int(burst_when(day,part).timestamp())
         deadline=scheduled
-        item=burst.BURST[part-1]
-        msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=burst_parts(),
-                                  title=item["title"],burst_at=scheduled,deadline=deadline),video)
+        if scheduled is None:
+            midnight = now.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1)
+            deadline = int(min(now+timedelta(minutes=90),midnight).timestamp())
+        msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=total,
+                                  title=item["title"],burst_at=scheduled,scheduled_at=scheduled,deadline=deadline),video)
         with database() as db:
             db.execute("""INSERT INTO jobs(id,topic,series_no,part,status,created,stage,caption,digest,
-                        bytes,seconds,message,deadline,scheduled_at) VALUES(?,?,0,?,'offered',?,'burst',?,?,?,?,?,?,?)""",
-                       (key,f"{burst.NAME} · Part {part}/{burst_parts()}",part,int(now.timestamp()),caption,
+                        bytes,seconds,message,deadline,scheduled_at) VALUES(?,?,0,?,'offered',?,?,?,?,?,?,?,?,?)""",
+                       (key,f"{name} · Part {part}/{total}",part,int(now.timestamp()),stage,caption,
                         result["digest"],result["bytes"],result["seconds"],msg["message_id"],deadline,scheduled))
         return 201,{"id":key,"part":part,"message":msg["message_id"],"scheduled_at":scheduled,
                     "deadline":deadline,"buttons":bool(msg.get("reply_markup"))}
@@ -473,6 +511,48 @@ def burst_preview(part, day, digest, stream, size):
         raise
     finally:
         LOCK.release()
+        dispatch()
+
+
+def chintu_window(job, timestamp):
+    if job["part"]==1:
+        return job["scheduled_at"] is None and timestamp<job["deadline"]
+    slot = job["scheduled_at"]
+    return slot is not None and slot<=timestamp<slot+3600
+
+
+def decide_chintu(key, action, message):
+    if action not in ("approve","reject"):
+        return "Unknown action"
+    with database() as db:
+        row = db.execute("""UPDATE jobs SET decision=?,
+                         status=CASE WHEN ?='reject' THEN 'rejected'
+                                     WHEN part=1 THEN 'ready' ELSE 'scheduled' END
+                         WHERE id=? AND stage='chintu' AND status='offered' AND message=? AND deadline>?
+                         RETURNING part,scheduled_at""",
+                         (action,action,key,message,int(time.time()))).fetchone()
+    if not row:
+        return "This preview is no longer active"
+    prefix = f"Chintu & Bot · Ep {row['part']} "
+    if action=="reject":
+        (STATE/(key+".mp4")).unlink(missing_ok=True)
+        return prefix+"rejected. Nothing will be posted."
+    if row["part"]==1:
+        dispatch()
+        return prefix+"approved for immediate publication."
+    date = datetime.fromtimestamp(row["scheduled_at"],IST).strftime("%d %b")
+    return prefix+f"scheduled for {date}, 5 PM IST."
+
+
+def chintu_release():
+    now = int(time.time())
+    with database() as db:
+        rows = db.execute("""UPDATE jobs SET status='ready' WHERE id LIKE 'chintu-s1-p%'
+                          AND part BETWEEN 2 AND 7 AND decision='approve' AND message IS NOT NULL
+                          AND status IN ('scheduled','ready') AND scheduled_at<=? AND scheduled_at>?
+                          RETURNING id""",(now,now-3600)).fetchall()
+    dispatch()
+    return (202,dict(rows[0])) if rows else (200,{})
 
 
 def decide_burst(key, action, message, now=None):
@@ -624,6 +704,8 @@ def decide(query):
     if str(query["from"]["id"]) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return "Unauthorized"
     action, _, key = query.get("data", "").partition(":")
+    if key.startswith("chintu-"):
+        return decide_chintu(key,action,msg.get("message_id"))
     if action in ("burstall","burstskip"):
         return burst_all(key,"approve" if action=="burstall" else "reject")
     if key.startswith("burst-"):
@@ -678,7 +760,7 @@ def webhook(data):
                 msg = query["message"]
                 delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
                                   caption=msg.get("caption","").split("\n\nReview within")[0]+"\n\n"+result)
-            elif result.startswith("Burst"):
+            elif result.startswith(("Burst","Chintu & Bot")):
                 msg = query["message"]
                 if msg.get("caption") is not None:
                     delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
@@ -712,11 +794,13 @@ def webhook(data):
         for row in last:
             status = row["status"]
             if status in ("waiting","offered"):
-                status = ("Review by " + datetime.fromtimestamp(row["deadline"], IST).strftime("%H:%M IST")
+                status = ("Review by " + datetime.fromtimestamp(row["deadline"], IST).strftime("%d %b %H:%M IST")
                           if time.time() < row["deadline"] else "expired")
             when = row["id"][-10:]+" 7 PM · " if row["id"].startswith(("early-","evening-")) else ""
             if row["id"].startswith("burst-") and row["scheduled_at"]:
                 when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%I:%M %p").lstrip("0")+" IST · "
+            if row["id"].startswith("chintu-") and row["scheduled_at"]:
+                when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%d %b 5 PM IST · ")
             lines.append(f"{when}{status} · {row['topic'][:72]}" + ("\n" + row["permalink"] if row["permalink"] else ""))
         nxt = series_slot()
         pm = evening_slot()
@@ -767,7 +851,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/telegram" and LIVE:
                 expected = os.environ["WEBHOOK_TOKEN"]
                 token = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            if self.path in ("/daily", "/evening", "/expire", "/burst-release", "/check-cron"):
+            if self.path in ("/daily", "/evening", "/expire", "/burst-release", "/chintu-release", "/check-cron"):
                 expected = "Bearer " + os.environ["CRON_TOKEN"]
             if not hmac.compare_digest(token.encode(), expected.encode()):
                 return self.reply(403, {})
@@ -778,10 +862,11 @@ class Handler(BaseHTTPRequestHandler):
                                                       self.headers["Digest-Sha256"],self.rfile,size))
                 except Exception as exc:
                     return self.reply(502,{"error":type(exc).__name__})
-            if LIVE and self.path=="/burst-preview":
+            if LIVE and self.path in ("/burst-preview","/chintu-preview"):
                 try:
-                    return self.reply(*burst_preview(int(self.headers["Part"]),self.headers["Day"],
-                                                     self.headers["Digest-Sha256"],self.rfile,size))
+                    offer = chintu_preview if self.path=="/chintu-preview" else burst_preview
+                    return self.reply(*offer(int(self.headers["Part"]),self.headers["Day"],
+                                             self.headers["Digest-Sha256"],self.rfile,size))
                 except Exception as exc:
                     return self.reply(502,{"error":type(exc).__name__})
             if not 0 <= size <= 16384:
@@ -822,6 +907,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(*burst_retime(data["day"]))
             if LIVE and self.path == "/burst-release":
                 return self.reply(*burst_release())
+            if LIVE and self.path == "/chintu-release":
+                return self.reply(*chintu_release())
             if LIVE and self.path == "/expire":
                 dispatch()
                 return self.reply(200, {})

@@ -50,7 +50,17 @@ def preview(job, video):
     buttons = [[{"text": label, "callback_data": action + ":" + job["id"]}
                 for action, label in [("approve", "✅ Post to Instagram"), ("reject", "❌ Reject")]]]
     caption = f"🎬 {job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\nReview within 90 minutes."
-    if job["id"].startswith("burst-"):
+    if job["id"].startswith("chintu-"):
+        zone = ZoneInfo("Asia/Kolkata")
+        by = datetime.fromtimestamp(job["deadline"],zone).strftime("%d %b %H:%M")
+        action = "Post now"
+        if job["scheduled_at"]:
+            date = datetime.fromtimestamp(job["scheduled_at"],zone).strftime("%d %b")
+            action = f"Schedule · {date} 5 PM IST"
+        buttons[0][0]["text"] = "✅ "+action
+        caption = (f"🎬 {action} · {job['seconds']:.1f}s · 1080×1920\n\n{job['caption']}\n\n"
+                   f"Approve before {by} IST or this episode will be skipped.")
+    elif job["id"].startswith("burst-"):
         caption, buttons = burst_card(job)
     elif job["id"].startswith(("early-","evening-")):
         now = datetime.now(ZoneInfo("Asia/Kolkata"))
