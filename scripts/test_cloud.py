@@ -517,6 +517,37 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.graph.call_count,4)
         self.assertEqual(server.lookup("one")["status"],"waiting")
 
+    def test_new_launch_card_needs_new_approval_and_same_file(self):
+        first = self.comedy_offer(1)
+        second = self.comedy_offer(2)
+        self.comedy_decide(2)
+        slot = server.lookup(second)["scheduled_at"]
+        data = b"checked video"
+        digest = server.lookup(first)["digest"]
+        day = datetime.fromtimestamp(server.lookup(first)["created"],server.IST).date().isoformat()
+        def retry(checksum=digest):
+            return server.chintu_preview(1,day,checksum,io.BytesIO(data),len(data),renew=True)
+        self.assertEqual(retry()[0],409)
+        server.write(first,deadline=0)
+        self.assertEqual(retry("changed")[0],409)
+        delivery.telegram.return_value = dict(message_id=501,reply_markup=True)
+        with patch.object(server,"inspect_video",return_value=dict(digest=digest,seconds=24.5,bytes=len(data))):
+            code, result = retry()
+            self.assertEqual(code,201)
+            self.assertTrue(retry()[1]["duplicate"])
+        self.assertEqual(server.lookup(first)["status"],"expired")
+        self.assertIn("no longer",self.comedy_decide(1))
+        key = result["id"]
+        self.assertIn("no longer",server.decide_timed(key,"approve",401))
+        self.graph.assert_not_called()
+        self.assertIn("immediate",server.decide_timed(key,"approve",501))
+        self.assertTrue(server.LOCK.acquire(timeout=5))
+        server.LOCK.release()
+        self.assertEqual(server.lookup(key)["status"],"posted")
+        self.assertEqual(server.lookup(second)["status"],"scheduled")
+        self.assertEqual(server.lookup(second)["scheduled_at"],slot)
+        self.assertEqual(self.graph.call_count,4)
+
     def test_comedy_calendar_approval_restart_and_cold_start(self):
         today = datetime.now(server.IST)
         self.comedy_offer(1)

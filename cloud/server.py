@@ -467,7 +467,7 @@ def burst_preview(part, day, digest, stream, size):
     return offer_master(key,part,digest,stream,size,now,int(burst_when(day,part).timestamp()))
 
 
-def chintu_preview(part, day, digest, stream, size):
+def chintu_preview(part, day, digest, stream, size, renew=False):
     """Use one immutable launch calendar per season, even if uploads are retried."""
     now = datetime.now(IST)
     if not 1<=part<=chintu.TOTAL or not 0<size<40_000_000:
@@ -477,6 +477,15 @@ def chintu_preview(part, day, digest, stream, size):
     if day!=launch.date().isoformat() or (part!=1 and not first):
         return 409, {"error":"Check launch date and upload Episode 1 first"}
     when = launch.replace(hour=17,minute=0,second=0,microsecond=0)+timedelta(days=part-1)
+    if renew:
+        if part!=1 or not first or now>=when+timedelta(days=1):
+            return 409, {"error":"Outside launch review window"}
+        expire()
+        previous = lookup("chintu-s1-p1")
+        if (previous["status"]!="expired" or previous["digest"]!=digest or previous["decision"]
+                or previous["container"] or previous["media"]):
+            return 409, {"error":"Only an unanswered, expired launch can be reviewed again"}
+        return offer_master("chintu-s1-p1-renew",1,digest,stream,size,now,None)
     if part!=1 and now>=when:
         return 400, {}
     return offer_master(f"chintu-s1-p{part}",part,digest,stream,size,now,
@@ -550,7 +559,7 @@ def decide_timed(key, action, message):
     with database() as db:
         row = db.execute("""UPDATE jobs SET decision=?,
                          status=CASE WHEN ?='reject' THEN 'rejected'
-                                     WHEN id='chintu-s1-p1' THEN 'ready' ELSE 'scheduled' END
+                                     WHEN id IN ('chintu-s1-p1','chintu-s1-p1-renew') THEN 'ready' ELSE 'scheduled' END
                          WHERE id=? AND status='offered' AND message=? AND deadline>?
                          RETURNING part,scheduled_at""",
                          (action,action,key,message,int(time.time()))).fetchone()
@@ -560,7 +569,7 @@ def decide_timed(key, action, message):
     if action=="reject":
         (STATE/(key+".mp4")).unlink(missing_ok=True)
         return prefix+"rejected. Nothing will be posted."
-    if key=="chintu-s1-p1":
+    if key in ("chintu-s1-p1","chintu-s1-p1-renew"):
         dispatch()
         return prefix+"approved for immediate publication."
     date = datetime.fromtimestamp(row["scheduled_at"],IST).strftime("%d %b, %H:%M")
@@ -907,8 +916,9 @@ class Handler(BaseHTTPRequestHandler):
             if LIVE and self.path in ("/burst-preview","/chintu-preview"):
                 try:
                     offer = chintu_preview if self.path=="/chintu-preview" else burst_preview
+                    options = {"renew": self.headers.get("Renew-Launch")=="1"} if offer==chintu_preview else {}
                     return self.reply(*offer(int(self.headers["Part"]),self.headers["Day"],
-                                             self.headers["Digest-Sha256"],self.rfile,size))
+                                             self.headers["Digest-Sha256"],self.rfile,size,**options))
                 except Exception as exc:
                     return self.reply(502,{"error":type(exc).__name__})
             if not 0 <= size <= 16384:
