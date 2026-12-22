@@ -366,6 +366,25 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(server.series_slot()["part"],1)
         self.graph.assert_not_called()
 
+    def test_morning_and_evening_tracks_run_in_parallel_each_day(self):
+        first=datetime(2026,12,23,8,0,tzinfo=server.IST)
+        for i in range(12):
+            day=first+timedelta(days=i)
+            code, morning=server.daily(day)
+            self.assertEqual(code,202)
+            code, evening=server.evening(day.replace(hour=18,minute=30))
+            self.assertEqual(code,202)
+            self.assertEqual(evening["id"],"evening-"+day.date().isoformat())
+            mrow, erow=server.lookup(morning["id"]),server.lookup(evening["id"])
+            self.assertEqual((mrow["series_no"],mrow["part"]),(i//5,i%5+1))
+            self.assertEqual((erow["series_no"],erow["part"]),(-1-i//5,i%5+1))
+            self.assertEqual((mrow["status"],erow["status"]),("queued","queued"))
+            server.write(morning["id"],status="rejected",message=1000+i)
+            server.write(evening["id"],status="rejected",message=2000+i)
+        self.assertEqual(server.series_slot()["part"],3)
+        self.assertEqual(server.evening_slot(first+timedelta(days=11))["part"],3)
+        self.graph.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
