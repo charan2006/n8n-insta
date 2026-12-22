@@ -416,7 +416,7 @@ def decide_evening(key,action,message,now=None):
 
 
 def burst_when(day, part):
-    base=datetime.fromisoformat(day).replace(hour=19,minute=30,second=0,microsecond=0,tzinfo=IST)
+    base=datetime.fromisoformat(day).replace(hour=18,minute=0,second=0,microsecond=0,tzinfo=IST)
     return base+timedelta(minutes=30*(part-1))
 
 
@@ -428,7 +428,7 @@ def burst_preview(part, day, digest, stream, size):
     """Upload one checked rapid master and send its private Telegram review card."""
     now=datetime.now(IST)
     if (not 1<=part<=burst_parts() or day!=now.date().isoformat()
-            or now>=burst_when(day,part)-timedelta(minutes=5) or not 0<size<25_000_000):
+            or now>=burst_when(day,part) or not 0<size<25_000_000):
         return 400,{}
     key=f"burst-{day}-p{part}"
     if not LOCK.acquire(blocking=False):
@@ -456,7 +456,7 @@ def burst_preview(part, day, digest, stream, size):
             shutil.copyfile(src,video)
             stored=True
         scheduled=int(burst_when(day,part).timestamp())
-        deadline=scheduled-300
+        deadline=scheduled
         item=burst.BURST[part-1]
         msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=burst_parts(),
                                   title=item["title"],burst_at=scheduled,deadline=deadline),video)
@@ -511,8 +511,45 @@ def burst_all(day, action, now=None):
         for row in rows:
             (STATE/(row["id"]+".mp4")).unlink(missing_ok=True)
         return f"Burst Reels rejected. Nothing will be posted for {len(rows)} parts."
+    first=burst_when(day,1).strftime("%I:%M %p").lstrip("0")
     return (f"Burst approved: {len(rows)} parts scheduled tonight every 30 minutes "
-            f"from 7:30 PM IST. First release 7:30 PM.")
+            f"from {first} IST. First release {first}.")
+
+
+def burst_retime(day, now=None):
+    """Move today's pending rapid parts to the current 6 PM start and refresh their cards."""
+    now=now or datetime.now(IST)
+    if day!=now.date().isoformat():
+        return 400,{}
+    if not LOCK.acquire(blocking=False):
+        return 409,{"error":"busy"}
+    edits=[]
+    try:
+        with database() as db:
+            rows=db.execute("""SELECT id,part,status,message,caption,seconds,deadline,scheduled_at
+                               FROM jobs WHERE id LIKE ? AND status IN ('offered','scheduled','ready')
+                               ORDER BY part""",(f"burst-{day}-p%",)).fetchall()
+            for row in rows:
+                scheduled=int(burst_when(day,row["part"]).timestamp())
+                db.execute("UPDATE jobs SET scheduled_at=?,deadline=? WHERE id=?",
+                           (scheduled,scheduled,row["id"]))
+                if row["status"]=="offered" and row["message"]:
+                    edits.append((row["message"],dict(id=row["id"],part=row["part"],
+                                 total=burst_parts(),caption=row["caption"],seconds=row["seconds"],
+                                 burst_at=scheduled,deadline=scheduled)))
+    finally:
+        LOCK.release()
+    for message,job in edits:
+        caption,buttons=delivery.burst_card(job)
+        try:
+            delivery.telegram("editMessageCaption",chat_id=os.environ["TELEGRAM_CHAT_ID"],
+                              message_id=message,caption=caption,
+                              reply_markup=json.dumps({"inline_keyboard":buttons}))
+        except delivery.requests.RequestException:
+            pass
+    first=burst_when(day,1).strftime("%I:%M %p").lstrip("0")
+    return 200,{"day":day,"updated":[job["id"] for _,job in edits],
+                "first":first}
 
 
 def burst_release(now=None):
@@ -781,6 +818,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(*daily())
             if LIVE and self.path == "/evening":
                 return self.reply(*evening())
+            if LIVE and self.path == "/burst-retime":
+                return self.reply(*burst_retime(data["day"]))
             if LIVE and self.path == "/burst-release":
                 return self.reply(*burst_release())
             if LIVE and self.path == "/expire":

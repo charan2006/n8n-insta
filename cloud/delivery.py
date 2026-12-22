@@ -29,19 +29,29 @@ def verify(job, video):
             raise ValueError("File changed")
 
 
+def burst_card(job):
+    """Caption and inline keyboard for a Creator Circle preview."""
+    zone = ZoneInfo("Asia/Kolkata")
+    when = datetime.fromtimestamp(job["burst_at"], zone).strftime("%I:%M %p").lstrip("0")
+    by = datetime.fromtimestamp(job["deadline"], zone).strftime("%I:%M %p").lstrip("0")
+    caption = (f"⚡ CREATOR CIRCLE · PART {job['part']}/{job['total']} · {when} IST\n"
+               f"{job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\n"
+               f"Review by {by} IST. Each part needs approval before its 30-minute slot.")
+    buttons = [
+        [{"text": f"✅ Approve · {when}", "callback_data": "approve:" + job["id"]},
+         {"text": "❌ Reject", "callback_data": "reject:" + job["id"]}],
+        [{"text": "✅ Approve all pending", "callback_data": "burstall:" + job["id"][6:16]}],
+    ]
+    return caption, buttons
+
+
 def preview(job, video):
     verify(job, video)
     buttons = [[{"text": label, "callback_data": action + ":" + job["id"]}
                 for action, label in [("approve", "✅ Post to Instagram"), ("reject", "❌ Reject")]]]
     caption = f"🎬 {job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\nReview within 90 minutes."
     if job["id"].startswith("burst-"):
-        when=datetime.fromtimestamp(job["burst_at"],ZoneInfo("Asia/Kolkata")).strftime("%I:%M %p").lstrip("0")
-        by=datetime.fromtimestamp(job["deadline"],ZoneInfo("Asia/Kolkata")).strftime("%I:%M %p").lstrip("0")
-        buttons[0][0]["text"]=f"✅ Approve · {when}"
-        buttons.append([{"text":"✅ Approve all pending","callback_data":"burstall:"+job["id"][6:16]}])
-        caption=(f"⚡ CREATOR CIRCLE · PART {job['part']}/{job['total']} · {when} IST\n"
-                 f"{job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\n"
-                 f"Review by {by} IST. Each part needs approval before its 30-minute slot.")
+        caption, buttons = burst_card(job)
     elif job["id"].startswith(("early-","evening-")):
         now = datetime.now(ZoneInfo("Asia/Kolkata"))
         day = job["id"][-10:]

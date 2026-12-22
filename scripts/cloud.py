@@ -112,8 +112,9 @@ def webhook(domain, enable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("domain")
-    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review"])
+    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime"])
     parser.add_argument("--part",type=int)
+    parser.add_argument("--day")
     parser.add_argument("--message",type=int)
     parser.add_argument("--id")
     parser.add_argument("--topic")
@@ -132,6 +133,11 @@ if __name__ == "__main__":
             parser.error("Supply --part 1–7, or omit --part for all seven")
         for part in ([args.part] if args.part else range(1,8)):
             print(json.dumps(burst_review(args.domain,part)),flush=True)
+    elif args.action=="burst-retime":
+        day=args.day or datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",day):
+            parser.error("Supply --day YYYY-MM-DD")
+        print(json.dumps(admin(args.domain,"burst-retime",day=day),indent=2))
     elif args.action=="advance":
         if not args.part or not 1<=args.part<=5 or not args.message:
             parser.error("Supply --part 1–5 and --message TELEGRAM_VIDEO_MESSAGE_ID")

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "cloud"))
 import burst
 from server import inspect_video
 
-SCHEDULE = ["7:30 PM", "8:00 PM", "8:30 PM", "9:00 PM", "9:30 PM", "10:00 PM", "10:30 PM"]
+SCHEDULE = ["6:00 PM", "6:30 PM", "7:00 PM", "7:30 PM", "8:00 PM", "8:30 PM", "9:00 PM"]
 
 
 def export():

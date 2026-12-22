@@ -392,11 +392,12 @@ class ApprovalTest(unittest.TestCase):
         # The regular 18:30 evening preview still prepares independently.
         self.assertEqual(server.evening(day.replace(hour=18, minute=30))[0], 202)
         self.assertEqual(server.lookup("evening-2026-12-22")["series_no"], -1)
-        self.assertIn("7:30 PM", server.decide_burst(key, "approve", message, day))
+        self.assertIn("6:00 PM", server.decide_burst(key, "approve", message, day))
         self.assertIn("no longer", server.decide_burst(key, "approve", message, day))
         self.assertEqual(server.lookup(key)["status"], "scheduled")
-        due = day.replace(hour=19, minute=30)
+        due = day.replace(hour=18, minute=0)
         with patch.object(server.time, "time", return_value=due.timestamp()):
+            self.assertEqual(server.burst_release(due.replace(hour=17, minute=55))[0], 200)
             self.assertEqual(server.burst_release(due)[0], 202)
             self.assertTrue(server.LOCK.acquire(timeout=5))
             server.LOCK.release()
@@ -413,9 +414,10 @@ class ApprovalTest(unittest.TestCase):
         self.assertIn("Burst approved: 1 parts", server.burst_all(day.date().isoformat(), "approve", day))
         self.assertIn("No Burst", server.burst_all(day.date().isoformat(), "approve", day))
         self.assertEqual((server.lookup(p1)["status"], server.lookup(p2)["status"]), ("rejected", "scheduled"))
-        with patch.object(server.time, "time", return_value=day.replace(hour=19, minute=30).timestamp()):
-            self.assertEqual(server.burst_release(day.replace(hour=19, minute=30))[0], 200)
-        due = day.replace(hour=20, minute=0)
+        early = day.replace(hour=18, minute=0)
+        with patch.object(server.time, "time", return_value=early.timestamp()):
+            self.assertEqual(server.burst_release(early)[0], 200)
+        due = day.replace(hour=18, minute=30)
         with patch.object(server.time, "time", return_value=due.timestamp()):
             self.assertEqual(server.burst_release(due)[0], 202)
             self.assertTrue(server.LOCK.acquire(timeout=5))
@@ -423,14 +425,14 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(server.lookup(p2)["status"], "posted")
         self.assertEqual(self.graph.call_count, 4)
         p3, m3 = self.burst_preview(3, day)
-        self.assertEqual(server.lookup(p3)["deadline"], int(day.replace(hour=20, minute=25).timestamp()))
-        with patch.object(server.time, "time", return_value=day.replace(hour=19, minute=45).timestamp()):
+        self.assertEqual(server.lookup(p3)["deadline"], int(day.replace(hour=19, minute=0).timestamp()))
+        with patch.object(server.time, "time", return_value=day.replace(hour=18, minute=45).timestamp()):
             server.expire()
         self.assertEqual(server.lookup(p3)["status"], "offered")
-        with patch.object(server.time, "time", return_value=day.replace(hour=20, minute=26).timestamp()):
+        with patch.object(server.time, "time", return_value=day.replace(hour=19, minute=45).timestamp()):
             server.expire()
-            self.assertIn("no longer", server.decide_burst(p3, "approve", m3, day.replace(hour=20, minute=26)))
-            self.assertEqual(server.burst_release(day.replace(hour=20, minute=30))[0], 200)
+            self.assertIn("no longer", server.decide_burst(p3, "approve", m3, day.replace(hour=19, minute=45)))
+            self.assertEqual(server.burst_release(day.replace(hour=19, minute=30))[0], 200)
         self.assertEqual(server.lookup(p3)["status"], "expired")
         self.assertFalse((server.STATE / (p3 + ".mp4")).exists())
         self.assertEqual(self.graph.call_count, 4)
@@ -439,25 +441,47 @@ class ApprovalTest(unittest.TestCase):
         day = datetime(2026, 12, 22, 17, 0, tzinfo=server.IST)
         data = b"burst master"
         digest = hashlib.sha256(data).hexdigest()
-        for moment in (day.replace(hour=19, minute=25), day + timedelta(days=1)):
+        for moment in (day.replace(hour=18, minute=0), day + timedelta(days=1)):
             fake = type("Clock", (datetime,), {"now": classmethod(lambda cls, tz=None, m=moment: m.replace(tzinfo=None) if tz is None else m.astimezone(tz))})
             with patch.object(server, "datetime", fake):
                 self.assertEqual(server.burst_preview(1, day.date().isoformat(), digest, io.BytesIO(data), len(data)), (400, {}))
         env = patch.dict(os.environ, TELEGRAM_CHAT_ID="123", TELEGRAM_BOT_TOKEN="test")
         job = dict(id="burst-2026-12-22-p4", caption="Creator Circle caption", seconds=20.0, part=4, total=7,
-                   title="Collab, not compete", burst_at=int(day.replace(hour=21).timestamp()),
-                   deadline=int(day.replace(hour=20, minute=55).timestamp()), digest=digest)
+                   title="Collab, not compete", burst_at=int(day.replace(hour=19, minute=30).timestamp()),
+                   deadline=int(day.replace(hour=19, minute=30).timestamp()), digest=digest)
         video = server.STATE / "card.mp4"
         video.write_bytes(data)
         with env, patch.object(delivery, "telegram") as tg:
             delivery.preview(job, video)
         args, kwargs = tg.call_args
         self.assertEqual(args[0], "sendVideo")
-        self.assertIn("PART 4/7 · 9:00 PM IST", kwargs["caption"])
-        self.assertIn("Review by 8:55 PM IST", kwargs["caption"])
+        self.assertIn("PART 4/7 · 7:30 PM IST", kwargs["caption"])
+        self.assertIn("Review by 7:30 PM IST", kwargs["caption"])
         keyboard = json.loads(kwargs["reply_markup"])["inline_keyboard"]
         self.assertEqual(keyboard[0][0]["callback_data"], "approve:burst-2026-12-22-p4")
         self.assertEqual(keyboard[1][0]["callback_data"], "burstall:2026-12-22")
+
+    def test_burst_retime_moves_pending_slots_and_refreshes_cards(self):
+        day = datetime(2026, 12, 22, 17, 0, tzinfo=server.IST)
+        key, message = self.burst_preview(4, day)
+        with server.database() as db:
+            db.execute("UPDATE jobs SET scheduled_at=?,deadline=? WHERE id=?",
+                       (int(day.replace(hour=21).timestamp()), int(day.replace(hour=20, minute=55).timestamp()), key))
+        env = patch.dict(os.environ, TELEGRAM_CHAT_ID="123")
+        with env, patch.object(delivery, "telegram") as tg:
+            code, result = server.burst_retime(day.date().isoformat(), day)
+        self.assertEqual(code, 200)
+        self.assertEqual(result["first"], "6:00 PM")
+        self.assertEqual(result["updated"], [key])
+        row = server.lookup(key)
+        self.assertEqual(row["scheduled_at"], int(day.replace(hour=19, minute=30).timestamp()))
+        self.assertEqual(row["deadline"], row["scheduled_at"])
+        self.assertEqual(tg.call_args.args[0], "editMessageCaption")
+        self.assertEqual(tg.call_args.kwargs["message_id"], message)
+        self.assertIn("PART 4/7 · 7:30 PM IST", tg.call_args.kwargs["caption"])
+        buttons = json.loads(tg.call_args.kwargs["reply_markup"])["inline_keyboard"]
+        self.assertEqual(buttons[0][0]["callback_data"], "approve:" + key)
+        self.assertEqual(server.burst_retime((day + timedelta(days=1)).date().isoformat(), day), (400, {}))
 
     def test_morning_and_evening_tracks_run_in_parallel_each_day(self):
         first=datetime(2026,12,23,8,0,tzinfo=server.IST)

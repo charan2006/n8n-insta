@@ -47,8 +47,8 @@ def main():
             print(sql(f"""SELECT cron.schedule('reel-factory-evening','0,10,30,40 13 * * *',
                      $job${request(args.domain, 'evening')}$job$)"""))
         elif args.action == "burst":
-            # Approved rapid slots run at 19:30, 20:00 ... 22:30 IST. Poll every five minutes.
-            print(sql(f"""SELECT cron.schedule('reel-factory-burst','*/5 14-17 * * *',
+            # Approved rapid slots run at 18:00, 18:30 ... 21:00 IST. Poll every five minutes.
+            print(sql(f"""SELECT cron.schedule('reel-factory-burst','*/5 12-16 * * *',
                      $job${request(args.domain, 'burst-release')}$job$)"""))
     if args.action=="enable":
         # A second wake covers cold starts. The worker keys daily requests by IST date.
@@ -56,7 +56,7 @@ def main():
                  $job${request(args.domain, 'daily')}$job$);
                  SELECT cron.schedule('reel-factory-expire','15 * * * *',
                  $job${request(args.domain, 'expire')}$job$);
-                 SELECT cron.schedule('reel-factory-burst','*/5 14-17 * * *',
+                 SELECT cron.schedule('reel-factory-burst','*/5 12-16 * * *',
                  $job${request(args.domain, 'burst-release')}$job$);"""))
     if args.action == "disable":
         print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening','reel-factory-burst')"))

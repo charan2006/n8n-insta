@@ -13,7 +13,7 @@ Morning generation starts at 8 AM unless a decision is already on file. Evening 
 
 ### Creator Circle rapid series
 
-For launch bursts, **Creator Circle** is a separate seven-part Studio3D track. Each episode is 20.0 seconds, with Hindi dialogue, English burned-in captions and English Instagram copy, and releases every 30 minutes from 7:30 PM to 10:30 PM IST. It meets the same Telegram approval gate as the daily shows: only preview cards approved before their own deadline can enter the release queue. The regular 8 AM morning and 6:30 PM/7 PM evening shows keep their own calendars and are not skipped.
+For launch bursts, **Creator Circle** is a separate seven-part Studio3D track. Each episode is 20.0 seconds, with Hindi dialogue, English burned-in captions and English Instagram copy, and releases every 30 minutes from 6:00 PM to 9:00 PM IST. It meets the same Telegram approval gate as the daily shows: only preview cards approved before their own deadline can enter the release queue. The regular 8 AM morning and 6:30 PM/7 PM evening shows keep their own calendars and are not skipped.
 
 ```sh
 python3 scripts/burst_export.py
