@@ -49,6 +49,31 @@ def evening_review(domain,part):
     return response.json()
 
 
+def burst_review(domain, part):
+    """Upload one checked rapid master privately and request its Telegram approval card."""
+    import requests
+    sys.path.insert(0,str(manage.ROOT/"cloud"))
+    import burst
+    import server
+    tag=datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    folder=manage.ROOT/"data/work/burst"/str(part)
+    metadata=json.loads((folder/"metadata.json").read_text())
+    item=burst.BURST[part-1]
+    result=server.inspect_video(folder/"short.mp4",burst.caption(part,item),True)
+    if (abs(float(result["seconds"])-20.0)>.25 or metadata.get("script")!=item
+            or metadata.get("part")!=part or metadata.get("total")!=7
+            or metadata.get("series")!=burst.NAME or metadata.get("animation_engine")!="Studio3D"
+            or metadata.get("caption_language")!="en" or not metadata.get("voice","").startswith("edge:hi-IN-")):
+        raise ValueError("Wrong episode")
+    key=(manage.ROOT/"data/cloud-control.key").read_text().strip()
+    headers={"Authorization":"Bearer "+key,"Day":tag,"Part":str(part),
+             "Digest-Sha256":result["digest"],"Content-Type":"video/mp4"}
+    response=requests.post("https://"+domain+"/burst-preview",headers=headers,
+                           data=(folder/"short.mp4").read_bytes(),timeout=180,allow_redirects=False)
+    response.raise_for_status()
+    return response.json()
+
+
 def admin(domain, route, **body):
     if not re.fullmatch(r"[a-z0-9-]+\.up\.railway\.app", domain):
         raise ValueError("Use the Railway hostname without https://")
@@ -87,8 +112,8 @@ def webhook(domain, enable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("domain")
-    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review"])
-    parser.add_argument("--part",type=int,choices=range(1,6))
+    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review"])
+    parser.add_argument("--part",type=int)
     parser.add_argument("--message",type=int)
     parser.add_argument("--id")
     parser.add_argument("--topic")
@@ -99,11 +124,16 @@ if __name__ == "__main__":
     if args.action in ("attach", "detach"):
         webhook(args.domain, args.action == "attach")
     elif args.action=="evening-review":
-        if not args.part:
+        if not args.part or not 1<=args.part<=5:
             parser.error("Supply --part 1–5")
         print(json.dumps(evening_review(args.domain,args.part)))
+    elif args.action=="burst-review":
+        if args.part is not None and not 1<=args.part<=7:
+            parser.error("Supply --part 1–7, or omit --part for all seven")
+        for part in ([args.part] if args.part else range(1,8)):
+            print(json.dumps(burst_review(args.domain,part)),flush=True)
     elif args.action=="advance":
-        if not args.part or not args.message:
+        if not args.part or not 1<=args.part<=5 or not args.message:
             parser.error("Supply --part 1–5 and --message TELEGRAM_VIDEO_MESSAGE_ID")
         print(json.dumps(advance(args.domain,args.part,args.message),indent=2))
     else:

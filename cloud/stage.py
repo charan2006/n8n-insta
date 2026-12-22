@@ -23,6 +23,7 @@ THEMES = {
     "detective": ("#edc9a1","#4e2430","#3a1823","#ffae82","#ce4440","#358a93"),
     "cafe": ("#ffd29b","#185153","#512434","#faff9c","#9063ea","#ea5436"),
     "park": ("#8bdff3","#165753","#153f43","#d1fc75","#1e99d6","#ff7861"),
+    "creator": ("#a88cff","#1b1146","#201444","#c9ff5e","#ff6a5c","#2ec9b8"),
 }
 
 
@@ -164,6 +165,29 @@ def backdrop(theme, part, palette):
             d.rectangle((x-27,y,x+27,1461),"#94623d")
             for j in range(3):
                 d.ellipse((x-215+j*90,y-163-77*(j%2),x+59+j*90,y+139),"#319775")
+    elif theme=="creator":
+        # A neon creator club: layered softboxes, floating vertical cards and a perspective runway.
+        for r, alpha in [(760,"#ffffff13"),(560,"#ffffff1e"),(380,"#ffffff27")]:
+            d.ellipse((540-r,590-r,540+r,590+r),alpha)
+        for x,y,w,h,tone in [(52,548,174,250,"#6f50e8"),(844,585,174,250,"#17b8ac"),
+                             (88,1024,163,224,"#e24f6a"),(828,1000,163,224,"#83a93b")]:
+            d.rounded_rectangle((x+13,y+17,x+w+13,y+h+17),27,"#120b34aa")
+            d.rounded_rectangle((x,y,x+w,y+h),27,tone,ink,4)
+            d.rounded_rectangle((x+13,y+14,x+w-13,y+h-14),19,"#fffdf5")
+            d.rounded_rectangle((x+21,y+64,x+w-21,y+h-57),12,"#201444")
+            px=x+w/2
+            d.polygon([(px-12,y+h*.5-15),(px-12,y+h*.5+15),(px+15,y+h*.5)],pop)
+            d.ellipse((x+22,y+h-41,x+34,y+h-29),pop)
+            d.rounded_rectangle((x+43,y+h-39,x+w-28,y+h-31),4,ink)
+            d.ellipse((x+w-33,y+24,x+w-19,y+38),"#ff6a5c" if tone!="#e24f6a" else pop)
+        # Soft 3D grid floor and glowing horizon.
+        d.rectangle((0,757,1080,790),"#ffffff22")
+        for i in range(-6,7):
+            d.line((540+36*i,790,540+310*i,1515),"#ffffff24",3)
+        for j,y in enumerate((842,914,1008,1130,1292,1490)):
+            d.line((0,y,1080,y),"#ffffff22",3)
+        for x in range(42,1080,96):
+            d.rounded_rectangle((x,515+(x%3)*33,x+9,525+(x%3)*33),4,"#c9ff5e99")
     return im
 
 
@@ -201,7 +225,7 @@ def ticket(theme, prompt, label, rows, palette, reveal):
     star(d,75,59,25,pop)
     labels = {"market":"RECIPE PROMPT", "desk":"MESSAGE TO AI", "arcade":"PLAYER INPUT",
               "cinema":"DIRECTOR'S PROMPT", "notebook":"PRACTICE PROMPT", "detective":"ASK FOR A CLUE",
-              "receipt":"SHOPPING PROMPT","newsroom":"INTERVIEW PROMPT"}
+              "receipt":"SHOPPING PROMPT","newsroom":"INTERVIEW PROMPT","creator":"THE MOVE"}
     text(d,(134,56),labels.get(theme,"TRY THIS PROMPT") if prompt else label.upper(),36,ink,579,820,"lm")
     if prompt:
         size = 63
@@ -260,8 +284,9 @@ def subtitle(tokens,active,ink,pop):
 
 
 class Stage:
-    def __init__(self, name, theme, item, part, starts, seconds, mouth, chunks):
+    def __init__(self, name, theme, item, part, starts, seconds, mouth, chunks, total=5):
         self.theme,self.item,self.part=theme,item,part
+        self.total=total
         self.times=starts+[seconds]
         self.chunks,self.mouth=chunks,mouth
         self.palette=THEMES[theme]
@@ -275,12 +300,13 @@ class Stage:
         d.rounded_rectangle((81,133,509,216),41,self.ink)
         star(d,130,174,26,self.pop)
         text(d,(166,171),name.upper(),38,PAPER,304,860,"lm")
-        text(d,(943,168),f"PART  {part} / 5",40,self.ink,315,900,"rm")
-        for i in range(5):
-            d.rounded_rectangle((686+i*53,201,731+i*53,213),5,self.ink if i<part else PAPER)
+        text(d,(943,168),f"PART  {part} / {total}",40,self.ink,315,900,"rm")
+        step,width=(53,45) if total<=5 else (42,34)
+        for i in range(total):
+            d.rounded_rectangle((686+i*step,201,686+i*step+width,213),5,self.ink if i<part else PAPER)
         self.head=[]
         for i,line in enumerate(item["hook"].split("|")):
-            if theme in ("arcade","cinema","newsroom","receipt"):
+            if theme in ("arcade","cinema","newsroom","receipt","creator"):
                 line=line.upper()
             im=Image.new("RGBA",(942,167))
             draw=ImageDraw.Draw(im)
@@ -289,7 +315,7 @@ class Stage:
             if i and theme in ("notebook","detective","cafe"):
                 for j in range(3):
                     draw.line((30+j*12,76+j*19,894-j*15,57+j*21),self.pop,81)
-            elif i and theme in ("cinema","arcade","newsroom","receipt"):
+            elif i and theme in ("cinema","arcade","newsroom","receipt","creator"):
                 draw.rectangle((11,5,922,153),self.ink)
                 fg=self.pop
             elif i:
@@ -341,7 +367,7 @@ class Stage:
                     stamp(im,head,522+slide,323+j*157+(1-v)*13,1-.09*cos(v*5)*exp(-4*v))
             else:
                 text(d,(523,331),self.item["choice"],95,self.ink,890,900)
-                line=("NEXT   /   " if self.part<5 else "5 / 5   •   ")+self.item["next"].upper()
+                line=("NEXT   /   " if self.part<self.total else f"{self.total} / {self.total}   •   ")+self.item["next"].upper()
                 d.rounded_rectangle((126,427,917,531),31,self.pop,self.ink,4)
                 text(d,(522,474),line,44,self.ink,735,850)
         else:
@@ -392,7 +418,7 @@ class Stage:
         if scene and local<.26:
             # A short coloured wipe hides the cut between camera scales.
             v=local/.26
-            if self.theme in ("postcard","desk","newsroom","park"):
+            if self.theme in ("postcard","desk","newsroom","park","creator"):
                 x=1820*v-440
                 d.polygon([(x,0),(x+220,0),(x-134,1920),(x-344,1920)],self.pop)
             elif self.theme in ("arcade","cinema","detective","cafe"):

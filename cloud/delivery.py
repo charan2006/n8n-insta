@@ -34,7 +34,15 @@ def preview(job, video):
     buttons = [[{"text": label, "callback_data": action + ":" + job["id"]}
                 for action, label in [("approve", "✅ Post to Instagram"), ("reject", "❌ Reject")]]]
     caption = f"🎬 {job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\nReview within 90 minutes."
-    if job["id"].startswith(("early-","evening-")):
+    if job["id"].startswith("burst-"):
+        when=datetime.fromtimestamp(job["burst_at"],ZoneInfo("Asia/Kolkata")).strftime("%I:%M %p").lstrip("0")
+        by=datetime.fromtimestamp(job["deadline"],ZoneInfo("Asia/Kolkata")).strftime("%I:%M %p").lstrip("0")
+        buttons[0][0]["text"]=f"✅ Approve · {when}"
+        buttons.append([{"text":"✅ Approve all pending","callback_data":"burstall:"+job["id"][6:16]}])
+        caption=(f"⚡ CREATOR CIRCLE · PART {job['part']}/{job['total']} · {when} IST\n"
+                 f"{job['seconds']:.1f}s · 1080×1920 · Studio3D\n\n{job['caption']}\n\n"
+                 f"Review by {by} IST. Each part needs approval before its 30-minute slot.")
+    elif job["id"].startswith(("early-","evening-")):
         now = datetime.now(ZoneInfo("Asia/Kolkata"))
         day = job["id"][-10:]
         when = datetime.fromisoformat(day).strftime("%d %b")

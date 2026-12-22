@@ -13,12 +13,12 @@ from purffle_shorts.timing import estimate_timings, caption_chunks, srt
 from episodes import caption, concept
 
 
-def record(item, settings, work, solo=False):
+def record(item, settings, work, solo=False, target=None):
     voices = replace(settings, tts_voice="hi-IN-MadhurNeural", tts_voice_b="hi-IN-SwaraNeural",
                      tts_rate="+7%", voice_cache=True)
     dialogue = [("B" if solo else "ABAB"[i], pair[0]) for i, pair in enumerate(item["lines"])]
     speech = tts.synthesize_lines(dialogue, work / "lines", voices)
-    duration = min(18.85, max(15.75, speech.duration))
+    duration = target if target is not None else min(18.85, max(15.75, speech.duration))
     scale = duration / speech.duration
     if not .81 <= scale <= 1.19:
         # Keep the voices natural: ask the speech engine to pace unusually short/long dialogue again.

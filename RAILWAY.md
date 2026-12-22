@@ -16,6 +16,20 @@ For an optional advance review of the first five evening masters, export with `-
 
 Operators can issue a launch offer with `python3 scripts/cloud.py "$HOST" advance --part 1 --message VIDEO_MESSAGE_ID` after exporting the five masters and sending the album to the configured private chat. Use each original Telegram video message ID with its matching part on the same day, before the first daily episode. Part 1 is tomorrow; Part 5 is five days from today. Railway retrieves the replied-to video from Telegram, checks it against the local master hash, and then enables the buttons. No public media URL is needed for review.
 
+### Creator Circle rapid launch
+
+**Creator Circle** is a separate seven-part 3D launch series. Every part is exactly 20 seconds, with Hindi narration and English burned-in captions, Instagram descriptions and Telegram copy. Approved parts release one every 30 minutes at **7:30, 8:00, 8:30, 9:00, 9:30, 10:00 and 10:30 PM IST**. The regular 18:30 evening preview and 19:00 evening release stay independent and keep running in parallel.
+
+To send the seven launch masters for review on the day, run:
+
+```sh
+python3 scripts/cloud.py "$HOST" burst-review
+```
+
+Omit `--part` to upload all seven in order, or add `--part 1` through `--part 7` to send one at a time. Each video is checked locally, uploaded privately to Railway, checked again, and sent as its own Telegram card. Use **Approve**, **Reject**, or **Approve all pending** on any card. Every part requires an explicit decision before its own deadline, five minutes before its 30-minute slot. Rejected or expired parts are deleted and never published. Only approved files in `scheduled`/`ready` state are selected by `/burst-release`; each release rechecks the file hash and uses the same single-publish barrier as the daily shows.
+
+The worker endpoints are authenticated with the control token for `/burst-preview` and the cron token for `/burst-release`. The Supabase job `reel-factory-burst` polls every five minutes from 14:00 to 17:55 UTC (7:30–11:25 PM IST) and posts only a part whose approved slot is due. Enable it on an existing deployment with `python3 scripts/cloud_schedule.py burst --domain "$HOST"`. `disable` removes it together with the morning and evening jobs. Jobs use `burst-YYYY-MM-DD-pN` keys and `scheduled_at` in the shared SQLite queue, which is migrated automatically on restart.
+
 ### Series format
 
 The scheduled show is a five-part no-code AI tutorial. Each 15–20 second part has a question, a prompt you can copy, an example answer and a choice or next step. Two original 3D presenters share a Hindi conversation with animated expressions and gestures. The characters react to the dialogue; questions invite viewers to respond in Instagram comments. These are standard MP4 videos, not clickable polls.
@@ -65,7 +79,8 @@ The Railway path uses one Python worker, **one replica** and a persistent `/stat
 
 - Supabase `reel-factory-daily` wakes Railway at 02:30 UTC, with a second wake at 02:40 for cold starts. Both use the same `daily-YYYY-MM-DD` primary key based on IST. If another Reel is waiting, the daily request queues behind it.
 - `reel-factory-evening` wakes `/evening` at 13:00 and 13:30 UTC, each with a duplicate-safe ten-minute retry. To add it to an existing deployment, use `python3 scripts/cloud_schedule.py evening --domain "$HOST"`.
-- `reel-factory-expire` checks stale jobs hourly at minute 15 UTC. The callback itself checks the 90-minute deadline even if cleanup has not run.
+- `reel-factory-expire` checks stale jobs hourly at minute 15 UTC. Each callback checks its own deadline even if cleanup has not run.
+- `reel-factory-burst` polls `/burst-release` every five minutes from 14:00 to 17:55 UTC. Unapproved, rejected or expired rapid parts are never selected.
 - The worker stores a file hash, caption, Telegram message, decision, Instagram container and media IDs in `/state/jobs.sqlite`. Only the configured private Telegram account can approve its own preview. The worker checks the file hash again before upload. The renderer child receives only rendering settings and the Gemini key.
 - Pending approvals survive restarts. A restart while rendering marks the job interrupted. An approved job can resume before `media_publish`. If publication was already attempted, the worker flags it as uncertain instead of repeating the request. Check the account and the Supabase bucket for an abandoned upload. Confirmed posts, rejected previews and expired files are removed from the volume. Download important videos from Telegram before deleting the chat.
 

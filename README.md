@@ -11,6 +11,16 @@ Morning generation starts at 8 AM unless a decision is already on file. Evening 
 
 **Each Reel needs your Telegram approval.** “Post to Instagram” or “Post now instead” starts publication now. A dated Approve button reserves just that video for its listed date. Reject skips the part. An expired button cannot publish. See [advance review](RAILWAY.md#daily-use-from-a-phone) for timing.
 
+### Creator Circle rapid series
+
+For launch bursts, **Creator Circle** is a separate seven-part Studio3D track. Each episode is 20.0 seconds, with Hindi dialogue, English burned-in captions and English Instagram copy, and releases every 30 minutes from 7:30 PM to 10:30 PM IST. It meets the same Telegram approval gate as the daily shows: only preview cards approved before their own deadline can enter the release queue. The regular 8 AM morning and 6:30 PM/7 PM evening shows keep their own calendars and are not skipped.
+
+```sh
+python3 scripts/burst_export.py
+```
+
+The export checks all seven masters and creates `data/out/Creator-Circle.zip` with MP4s, English subtitles, Instagram captions, the release schedule and a storyboard.
+
 ## Cloud operation
 
 With the [Railway deployment](RAILWAY.md), Supabase Cron triggers Studio3D. Send `/reel How do noise-cancelling headphones work?` to your Telegram bot for a custom topic. Approve or reject from your phone. The computer can be powered off. Do not start local n8n while the cloud workflow owns the bot.

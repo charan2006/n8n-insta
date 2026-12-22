@@ -26,7 +26,7 @@ def request(host, endpoint):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "enable", "evening", "disable", "status", "response"))
+    parser.add_argument("action", choices=("check", "enable", "evening", "burst", "disable", "status", "response"))
     parser.add_argument("--domain")
     parser.add_argument("--id", type=int)
     args = parser.parse_args()
@@ -35,24 +35,31 @@ def main():
             parser.error("Supply the check request ID")
         print(sql(f"select status_code,timed_out from net._http_response where id={args.id}", True))
         return
-    if args.action in ("check", "enable", "evening"):
+    if args.action in ("check", "enable", "evening", "burst"):
         if not re.fullmatch(r"[a-z0-9-]+\.up\.railway\.app", args.domain or ""):
             parser.error("Supply --domain with the service's Railway hostname")
         if args.action == "check":
             print(sql(request(args.domain, "check-cron")))
             return
         manage.idle()
-        # 18:30/18:40 IST prepare, 19:00/19:10 IST publish only if approved.
-        print(sql(f"""SELECT cron.schedule('reel-factory-evening','0,10,30,40 13 * * *',
-                 $job${request(args.domain, 'evening')}$job$)"""))
+        if args.action == "evening":
+            # 18:30/18:40 IST prepare, 19:00/19:10 IST publish only if approved.
+            print(sql(f"""SELECT cron.schedule('reel-factory-evening','0,10,30,40 13 * * *',
+                     $job${request(args.domain, 'evening')}$job$)"""))
+        elif args.action == "burst":
+            # Approved rapid slots run at 19:30, 20:00 ... 22:30 IST. Poll every five minutes.
+            print(sql(f"""SELECT cron.schedule('reel-factory-burst','*/5 14-17 * * *',
+                     $job${request(args.domain, 'burst-release')}$job$)"""))
     if args.action=="enable":
         # A second wake covers cold starts. The worker keys daily requests by IST date.
         print(sql(f"""SELECT cron.schedule('reel-factory-daily','30,40 2 * * *',
                  $job${request(args.domain, 'daily')}$job$);
                  SELECT cron.schedule('reel-factory-expire','15 * * * *',
-                 $job${request(args.domain, 'expire')}$job$);"""))
+                 $job${request(args.domain, 'expire')}$job$);
+                 SELECT cron.schedule('reel-factory-burst','*/5 14-17 * * *',
+                 $job${request(args.domain, 'burst-release')}$job$);"""))
     if args.action == "disable":
-        print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening')"))
+        print(sql("select cron.unschedule(jobid) from cron.job where jobname in ('reel-factory-daily','reel-factory-expire','reel-factory-evening','reel-factory-burst')"))
     print(sql("select jobname,schedule,active from cron.job where jobname like 'reel-factory-%'", True))
 
 

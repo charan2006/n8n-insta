@@ -22,6 +22,7 @@ import delivery
 import episodes
 import advance
 import evenings
+import burst
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -76,15 +77,16 @@ def inspect_video(video,text,series):
         stream.seek(0)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     seconds = float(probe["format"]["duration"])
-    if series and (not 15<=seconds<=20 or abs(float(a["duration"])-float(v["duration"]))>.08):
+    if series and (not 15<=seconds<=20.08 or abs(float(a["duration"])-float(v["duration"]))>.08):
         raise ValueError("Series duration check failed")
     if not (v["codec_name"] == "h264" and v["width"] == 1080 and v["height"] == 1920
             and v["pix_fmt"] == "yuv420p" and v["r_frame_rate"] == "30/1"
             and a["codec_name"] == "aac" and int(a["sample_rate"]) == 48000
             and b"moov" in header and 3 <= seconds <= 900 and video.stat().st_size < 50_000_000):
         raise ValueError("QC")
-    tags = list(dict.fromkeys(x for x in re.findall(r"#[a-zA-Z0-9_]+", text) if x.lower() != "#shorts"))[:5]
-    body = re.sub(r"#\S+", "", text).strip()[:750]
+    hashtag = re.compile(r"#[A-Za-z0-9_]*[A-Za-z_][A-Za-z0-9_]*")
+    tags = list(dict.fromkeys(x for x in hashtag.findall(text) if x.lower() != "#shorts"))[:12]
+    body = hashtag.sub("", text).strip()[:750]
     if re.search("[\u0900-\u097f]", body) or not re.search("[A-Za-z]", body):
         raise ValueError("Caption")
     return dict(digest=digest, seconds=seconds, bytes=video.stat().st_size,
@@ -192,7 +194,7 @@ def dispatch():
                                 ORDER BY status='ready' DESC,created,rowid LIMIT 1""").fetchone()
             if not job:
                 return
-            if (not (job["status"]=="ready" and job["id"].startswith(("early-","evening-")))
+            if (not (job["status"]=="ready" and job["id"].startswith(("early-","evening-","burst-")))
                     and db.execute("SELECT 1 FROM jobs WHERE status='waiting'").fetchone()):
                 return
             key = job["id"]
@@ -290,7 +292,7 @@ def expire():
                           (int(time.time()),)).fetchall()
     for row in rows:
         (STATE / (row["id"] + ".mp4")).unlink(missing_ok=True)
-        if LIVE and not row["id"].startswith("early-"):
+        if LIVE and not row["id"].startswith(("early-","burst-")):
             delivery.notify("Approval expired. Nothing posted: " + row["id"])
 
 
@@ -413,6 +415,123 @@ def decide_evening(key,action,message,now=None):
     return f"Evening Reel scheduled for {day} at 7 PM IST."
 
 
+def burst_when(day, part):
+    base=datetime.fromisoformat(day).replace(hour=19,minute=30,second=0,microsecond=0,tzinfo=IST)
+    return base+timedelta(minutes=30*(part-1))
+
+
+def burst_parts():
+    return len(burst.BURST)
+
+
+def burst_preview(part, day, digest, stream, size):
+    """Upload one checked rapid master and send its private Telegram review card."""
+    now=datetime.now(IST)
+    if (not 1<=part<=burst_parts() or day!=now.date().isoformat()
+            or now>=burst_when(day,part)-timedelta(minutes=5) or not 0<size<25_000_000):
+        return 400,{}
+    key=f"burst-{day}-p{part}"
+    if not LOCK.acquire(blocking=False):
+        return 409,{"error":"busy"}
+    video=STATE/(key+".mp4")
+    stored=False
+    try:
+        existing=lookup(key)
+        if existing:
+            return 200,{"id":key,"duplicate":True,"status":existing["status"]}
+        with tempfile.TemporaryDirectory() as td:
+            src=Path(td)/"master.mp4"
+            with src.open("wb") as dst:
+                while size:
+                    chunk=stream.read(min(131072,size))
+                    if not chunk:
+                        raise ValueError("Incomplete upload")
+                    dst.write(chunk)
+                    size-=len(chunk)
+            delivery.verify({"digest":digest},src)
+            caption=burst.caption(part,burst.BURST[part-1])
+            result=inspect_video(src,caption,True)
+            if abs(float(result["seconds"])-20.0)>.25:
+                raise ValueError("Expected 20 seconds")
+            shutil.copyfile(src,video)
+            stored=True
+        scheduled=int(burst_when(day,part).timestamp())
+        deadline=scheduled-300
+        item=burst.BURST[part-1]
+        msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=burst_parts(),
+                                  title=item["title"],burst_at=scheduled,deadline=deadline),video)
+        with database() as db:
+            db.execute("""INSERT INTO jobs(id,topic,series_no,part,status,created,stage,caption,digest,
+                        bytes,seconds,message,deadline,scheduled_at) VALUES(?,?,0,?,'offered',?,'burst',?,?,?,?,?,?,?)""",
+                       (key,f"{burst.NAME} · Part {part}/{burst_parts()}",part,int(now.timestamp()),caption,
+                        result["digest"],result["bytes"],result["seconds"],msg["message_id"],deadline,scheduled))
+        return 201,{"id":key,"part":part,"message":msg["message_id"],"scheduled_at":scheduled,
+                    "deadline":deadline,"buttons":bool(msg.get("reply_markup"))}
+    except Exception:
+        if stored and not lookup(key):
+            video.unlink(missing_ok=True)
+        raise
+    finally:
+        LOCK.release()
+
+
+def decide_burst(key, action, message, now=None):
+    now=now or datetime.now(IST)
+    if action not in ("approve","reject"):
+        return "Unknown action"
+    status="scheduled" if action=="approve" else "rejected"
+    with database() as db:
+        claimed=db.execute("""UPDATE jobs SET decision=?,status=?,stage='burst'
+                           WHERE id=? AND status='offered' AND message=? AND deadline>?
+                           RETURNING part,scheduled_at""",
+                           ("approve" if action=="approve" else "reject",status,key,message,
+                            int(now.timestamp()))).fetchone()
+    if not claimed:
+        return "This Burst preview is no longer active"
+    if status=="rejected":
+        (STATE/(key+".mp4")).unlink(missing_ok=True)
+        return "Burst Reel rejected. Nothing will be posted for this part."
+    when=datetime.fromtimestamp(claimed["scheduled_at"],IST).strftime("%I:%M %p").lstrip("0")
+    return f"Burst Reel approved for {when} IST."
+
+
+def burst_all(day, action, now=None):
+    now=now or datetime.now(IST)
+    if day!=now.date().isoformat() or action not in ("approve","reject"):
+        return "This Burst batch is no longer active"
+    status="scheduled" if action=="approve" else "rejected"
+    decision="approve" if action=="approve" else "reject"
+    with database() as db:
+        rows=db.execute("""UPDATE jobs SET decision=?,status=?,stage='burst'
+                           WHERE id LIKE ? AND status='offered' AND deadline>?
+                           RETURNING id""",(decision,status,f"burst-{day}-p%",int(now.timestamp()))).fetchall()
+    if not rows:
+        return "No Burst previews are waiting."
+    if status=="rejected":
+        for row in rows:
+            (STATE/(row["id"]+".mp4")).unlink(missing_ok=True)
+        return f"Burst Reels rejected. Nothing will be posted for {len(rows)} parts."
+    return (f"Burst approved: {len(rows)} parts scheduled tonight every 30 minutes "
+            f"from 7:30 PM IST. First release 7:30 PM.")
+
+
+def burst_release(now=None):
+    now=now or datetime.now(IST)
+    day=now.date().isoformat()
+    due=int(now.timestamp())
+    with database() as db:
+        row=db.execute("""SELECT id,status FROM jobs WHERE id LIKE ? AND decision='approve'
+                          AND status IN ('scheduled','ready') AND scheduled_at IS NOT NULL
+                          AND scheduled_at<=? ORDER BY scheduled_at,part LIMIT 1""",
+                       (f"burst-{day}-p%",due)).fetchone()
+        if not row:
+            return 200,{}
+        if row["status"]=="scheduled":
+            db.execute("UPDATE jobs SET status='ready' WHERE id=? AND status='scheduled'",(row["id"],))
+    dispatch()
+    return 202,{"id":row["id"]}
+
+
 def daily(now=None):
     now = now or datetime.now(IST)
     if now.hour < 8:
@@ -468,6 +587,10 @@ def decide(query):
     if str(query["from"]["id"]) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return "Unauthorized"
     action, _, key = query.get("data", "").partition(":")
+    if action in ("burstall","burstskip"):
+        return burst_all(key,"approve" if action=="burstall" else "reject")
+    if key.startswith("burst-"):
+        return decide_burst(key,action,msg.get("message_id"))
     if key.startswith(("early-","evening-")):
         return decide_evening(key,action,msg.get("message_id"))
     if action in ("book","skip"):
@@ -518,6 +641,16 @@ def webhook(data):
                 msg = query["message"]
                 delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
                                   caption=msg.get("caption","").split("\n\nReview within")[0]+"\n\n"+result)
+            elif result.startswith("Burst"):
+                msg = query["message"]
+                if msg.get("caption") is not None:
+                    delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
+                                      caption=msg.get("caption","")+"\n\n"+result,
+                                      reply_markup=json.dumps({"inline_keyboard":[]}))
+                else:
+                    delivery.telegram("editMessageText",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
+                                      text=(msg.get("text","")+"\n\n"+result)[:4096],
+                                      reply_markup=json.dumps({"inline_keyboard":[]}))
         except delivery.requests.RequestException:
             pass
         return
@@ -531,7 +664,7 @@ def webhook(data):
             upcoming = db.execute("""SELECT run_day AS day,part,status,deadline FROM advance
                                      WHERE claimed=0 AND run_day>=? ORDER BY run_day""",
                                   (datetime.now(IST).date().isoformat(),)).fetchall()
-            last = db.execute("""SELECT id,topic,status,deadline,permalink FROM jobs
+            last = db.execute("""SELECT id,topic,status,deadline,permalink,scheduled_at FROM jobs
                                WHERE status!='tested' ORDER BY rowid DESC LIMIT 8""").fetchall()
         lines = []
         for row in upcoming:
@@ -545,6 +678,8 @@ def webhook(data):
                 status = ("Review by " + datetime.fromtimestamp(row["deadline"], IST).strftime("%H:%M IST")
                           if time.time() < row["deadline"] else "expired")
             when = row["id"][-10:]+" 7 PM · " if row["id"].startswith(("early-","evening-")) else ""
+            if row["id"].startswith("burst-") and row["scheduled_at"]:
+                when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%I:%M %p").lstrip("0")+" IST · "
             lines.append(f"{when}{status} · {row['topic'][:72]}" + ("\n" + row["permalink"] if row["permalink"] else ""))
         nxt = series_slot()
         pm = evening_slot()
@@ -595,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/telegram" and LIVE:
                 expected = os.environ["WEBHOOK_TOKEN"]
                 token = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            if self.path in ("/daily", "/evening", "/expire", "/check-cron"):
+            if self.path in ("/daily", "/evening", "/expire", "/burst-release", "/check-cron"):
                 expected = "Bearer " + os.environ["CRON_TOKEN"]
             if not hmac.compare_digest(token.encode(), expected.encode()):
                 return self.reply(403, {})
@@ -604,6 +739,12 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     return self.reply(*evening_preview(int(self.headers["Part"]),self.headers["Day"],
                                                       self.headers["Digest-Sha256"],self.rfile,size))
+                except Exception as exc:
+                    return self.reply(502,{"error":type(exc).__name__})
+            if LIVE and self.path=="/burst-preview":
+                try:
+                    return self.reply(*burst_preview(int(self.headers["Part"]),self.headers["Day"],
+                                                     self.headers["Digest-Sha256"],self.rfile,size))
                 except Exception as exc:
                     return self.reply(502,{"error":type(exc).__name__})
             if not 0 <= size <= 16384:
@@ -640,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(*daily())
             if LIVE and self.path == "/evening":
                 return self.reply(*evening())
+            if LIVE and self.path == "/burst-release":
+                return self.reply(*burst_release())
             if LIVE and self.path == "/expire":
                 dispatch()
                 return self.reply(200, {})
@@ -670,7 +813,7 @@ def recover():
             bytes INTEGER, seconds REAL, caption TEXT, message INTEGER, deadline INTEGER,
             decision TEXT, container TEXT, media TEXT, permalink TEXT)""")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
-        for name in ("series_no","part"):
+        for name in ("series_no","part","scheduled_at"):
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
         db.execute("CREATE TABLE IF NOT EXISTS series(number INTEGER PRIMARY KEY, script TEXT NOT NULL)")
