@@ -223,7 +223,7 @@ def parse(body,title,duration=30):
             if (match(LOCATIONS,name) or match(CAMERAS,name) or name in
                     ("Hello","Yes","Now","But","Wait","Look","Well","Listen","Please","Okay","Hey","Stop","No",
                      "Then","Finally","Suddenly","Camera","Wide","Left","Right","Center","Close","Action","Today",
-                     "First","Here","There","Run","Quick","Help","What","Why","Come","Before","After","Narrator",
+                     "One","Two","Three","First","Here","There","Run","Quick","Help","What","Why","Come","Before","After","Narrator",
                      "Lightning","Energy","Night","Sparks","Zoom","India","Earth","The","Avengers","City")):
                 continue
             if not any(name in k.split() for k in cast):
@@ -247,18 +247,19 @@ def asset_file(root,name):
     return Path(root)/("actor-"+hashlib.sha256(canonical(name).casefold().encode()).hexdigest()[:32]+".png")
 
 
+class MissingCast(ValueError):
+    pass
+
+
+def missing_cast(item,root):
+    return [n for n in item["cast"] if n in ALIASES and not asset_file(root,n).is_file()]
+
+
 def assets(item,root):
-    files={}
-    missing=[]
-    for name in item["cast"]:
-        path=asset_file(root,name)
-        if path.is_file():
-            files[name]=str(path.resolve())
-        elif name in ALIASES:
-            missing.append(name)
+    missing=missing_cast(item,root)
     if missing:
-        raise ValueError("Artwork needed: "+", ".join(missing)+". Send each transparent PNG as a document captioned /actor NAME, then resend the script.")
-    return files
+        raise MissingCast("Unavailable cast: "+", ".join(missing))
+    return {name:str(path.resolve()) for name in item["cast"] if (path:=asset_file(root,name)).is_file()}
 
 
 def prepare(job,item):

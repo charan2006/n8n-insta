@@ -16,11 +16,20 @@ import ensemble
 
 # Only role nouns go to the search provider. Names, scripts and costumes stay local.
 ROLES=ensemble.ROLES
+ART=Path(__file__).resolve().parent/"art"
+# Hand-checked Openverse selections. Keep their precise source geometry for
+# the articulated eyes, mouths, wings and joints in storybook.py.
+STORYBOOK={
+    "blue wizard":("wizard","2dedb9d5-44f5-4b75-98b3-a0ae60973355","7118835/png-sticker-public-domain"),
+    "orange robot":("robot","9c3a4d45-86b2-41fd-9f2b-73017a965fb2","6727533/png-sticker-tape"),
+    "brown owl":("owl","06d90919-16ca-44fa-98a5-51a2cdbb4bea","10093095/png-people-cartoon"),
+}
 COLORS = set("red blue green yellow amber golden silver black white purple violet pink orange cyan".split())
 REJECT = re.compile(r"\b(?:logo|icon|flag|poster|pattern|alphabet|emoji|group|set|silhouette|photo|"
                     r"celebrity|portrait|head|face|helmet only|toy|doll|mask|watermark|costume party|"
                     r"disney|pixar|marvel|dc comics|star wars|batman|superman|harry potter|gandalf|"
-                    r"cartoon network|pokemon|nintendo|franchise|fan art|cosplay)\b",re.I)
+                    r"cartoon network|pokemon|nintendo|franchise|fan art|cosplay|glitch|alice|"
+                    r"crest|ornament|ship|boat|pumpkin)\b",re.I)
 
 
 def role_for(name,description):
@@ -143,6 +152,15 @@ def select(item,art,folder,cache=None):
         role=role_for(name,desc)
         if not role:
             continue
+        selected=next((label for label in STORYBOOK if label in desc.casefold()),None)
+        if selected:
+            kind,uid,source=STORYBOOK[selected]
+            if uid not in used and role==kind:
+                art[name]=str(ART/f"storybook-{kind}.png")
+                sources[name]=dict(id=uid,title=selected,license="cc0",
+                                   foreign_landing_url="https://www.rawpixel.com/image/"+source)
+                used.add(uid)
+                continue
         key=sha256((name.casefold()+"\n"+desc.casefold()).encode()).hexdigest()[:32]
         path=Path(folder)/("cast-"+key+".png")
         try:

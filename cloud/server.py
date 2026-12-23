@@ -298,11 +298,12 @@ def process(key):
             review_storage.reserve(STATE,database)
             try:
                 render(job)
-            except ValueError as exc:
-                if not str(exc).startswith("Artwork needed:"):
-                    raise
-                write(key,status="needs_art",stage="casting")
-                delivery.notify(job["topic"]+"\n"+str(exc).split(", then resend")[0]+".")
+            except ensemble.MissingCast:
+                with database() as db:
+                    waiting=db.execute("""UPDATE jobs SET status='needs_art',stage='casting'
+                                          WHERE id=? AND status='rendering'""",(key,)).rowcount
+                if waiting and LIVE:
+                    bulk.submit(database,STATE,key,existing=True)
                 return
         if LIVE and not key.startswith("sample-"):
             if lookup(key)["status"]=="paused":
@@ -1044,7 +1045,7 @@ def decide(query):
         with database() as db:
             result,payload=bulk.confirm(db,batch,msg.get("message_id"),choice,datetime.now(IST))
         if payload is not None:
-            if choice=="approve":
+            if choice in ("approve","original"):
                 dispatch()
             bulk.IMPORTS.submit(bulk.followup,choice,payload)
         return result
@@ -1255,6 +1256,8 @@ def webhook(data):
                 when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%I:%M %p").lstrip("0")+" IST · "
             if row["id"].startswith(("chintu-","script-")) and row["scheduled_at"]:
                 when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%d %b %H:%M IST · ")
+            if status=="needs_art":
+                status="waiting for cast choice"
             lines.append(f"{when}{status} · {row['topic'][:72]}" + ("\n" + row["permalink"] if row["permalink"] else ""))
         nxt = series_slot()
         pm = evening_slot()
@@ -1264,6 +1267,9 @@ def webhook(data):
     elif text.startswith("/script "):
         try:
             params = scripted.parse(text,datetime.now(IST))
+            if ensemble.missing_cast(json.loads(params["script"]),STATE):
+                bulk.submit(database,STATE,data["update_id"],source=text)
+                return
             key = f"script-{int(data['update_id'])}"
             code, _ = enqueue(key, params)
         except ValueError as exc:
@@ -1420,8 +1426,11 @@ class Handler(BaseHTTPRequestHandler):
                 maximum = Path("/sys/fs/cgroup/memory.max")
                 with database() as db:
                     held=bulk.paused(db)
+                    casts=db.execute("""SELECT message FROM script_batches WHERE id LIKE 'held-%'
+                                        AND status='draft' AND message IS NOT NULL""").fetchall()
                 return self.reply(200, {"live": LIVE, "job": lookup(data["id"]), "next": series_slot(),
                                         "marvel_paused":held,
+                                        "cast_offers":[r["message"] for r in casts],
                                         "evening":evening_slot(),"busy": LOCK.locked(),
                                         "free":shutil.disk_usage(STATE).free,
                                         "peak": int(peak.read_text()) if peak.exists() else None,
@@ -1468,11 +1477,16 @@ def recover():
                           AND decision IS NULL AND container IS NULL AND media IS NULL
                           AND COALESCE(stage,'') NOT IN ('preview','instagram')""")
             bulk.hold(db)
+            waiting_cast=db.execute("""SELECT id FROM jobs WHERE status='needs_art' AND script IS NOT NULL
+                                       AND scheduled_at>unixepoch() AND message IS NULL AND decision IS NULL
+                                       AND NOT EXISTS(SELECT 1 FROM script_batches WHERE id='held-'||jobs.id)""").fetchall()
         uncertain = db.execute("UPDATE jobs SET status='uncertain' WHERE status='publishing' RETURNING id").fetchall()
         approved = db.execute("SELECT id FROM jobs WHERE status='approved'").fetchone()
     if LIVE:
         for row in pending_imports:
             bulk.IMPORTS.submit(bulk.preview,database,STATE,row["id"])
+        for row in waiting_cast:
+            bulk.submit(database,STATE,row["id"],existing=True)
         for row in interrupted + uncertain:
             if lookup(row["id"])["status"] in ("queued","paused"):
                 continue

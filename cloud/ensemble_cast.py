@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw, ImageOps
 from story_cast import Pen, tint
 from stories import identity
 from ensemble import ALIASES
+import storybook
 
 INK="#101328"
 WHITE="#fff7e6"
@@ -49,6 +50,10 @@ def sprite_sheet(path):
     return cells
 
 
+def load_art(path):
+    return storybook.load(path) or sprite_sheet(path)
+
+
 def render_sprite(im,cells,x,y,k,flip,t,jaw,react,gesture):
     cell=0 if len(cells)==1 else (2 if jaw>.52 else 1 if jaw>.07 else 3 if react>.48 else 0)
     sprite=cells[cell]
@@ -87,6 +92,9 @@ def rig(im,name,spec,cells,x,y,k,flip,t,active,jaw,rounded,emotion,action,beat,b
     y+=k*(3*sin(phase)+3*jaw-5*react)
     p=Pen(ImageDraw.Draw(im,"RGBA"),x,y,k,flip)
     p.oval(0,296,81,12,"#08081f90")
+    if isinstance(cells,storybook.Puppet):
+        cells.draw(im,x,y,k,flip,t,jaw,react,gesture,phase)
+        return
     if cells:
         render_sprite(im,cells,x,y,k,flip,t,jaw,react,gesture)
         return

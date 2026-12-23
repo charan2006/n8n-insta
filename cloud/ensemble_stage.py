@@ -7,7 +7,7 @@ import re
 from PIL import Image, ImageColor, ImageDraw
 
 import ensemble
-from ensemble_cast import design, rig, sprite_sheet
+from ensemble_cast import design, rig, load_art
 from story_art import backdrop, captions, optics, title
 from story_cast import Pen
 
@@ -148,6 +148,13 @@ def atmosphere(p,shot,t,local):
                 p.line([(270+sin(a+v)*r,399+cos(a+v)*r*1.19) for v in (0,.06,.14)],c if n%3 else "#fff7ce",2+j)
         p.line([(270,175),(270,642)],c+"54",15)
         p.line([(270,175),(270,642)],"#fffde6bb",3)
+    if "starlight" in shot["direction"].lower():
+        for j in range(42):
+            x=(67*j+11*sin(j+t))%540
+            y=(129*j-18*t)%550
+            r=(5+4*sin(t*5+j))*min(1,local*2)
+            p.oval(x,y,2*r,2*r,"#ffbf491f")
+            p.sun(x,y,r,4,"#fff6b6",.26,t*.5)
     if shot["effect"]=="lightning":
         rng=Random(int(t*12))
         for j in (-1,1):
@@ -192,7 +199,7 @@ class Director:
         self.item,self.shots,self.starts,self.chunks=item,shots,starts,chunks
         self.jaw,self.shapes=jaw,shapes
         self.specs={n:design(n,s,i) for i,(n,s) in enumerate(item["cast"].items())}
-        self.sprites={n:sprite_sheet(path) for n,path in art.items()}
+        self.sprites={n:load_art(path) for n,path in art.items()}
         self.place=None
         self.cuts=[s["start"] for s in shots]
 
@@ -220,11 +227,17 @@ class Director:
                 p.oval(270+side*118,383-121*beat,42,42,"#fff4a3","#ffd14a",4)
         frame=min(len(self.jaw)-1,round(t*30))
         for name,x,y,k,flip,back in positions(s,role,target):
+            sprite=self.sprites.get(name)
+            if s["camera"]=="wide" and hasattr(sprite,"kind"):
+                scale={"wizard":.76,"owl":.80,"robot":.87}[sprite.kind]
+                x=270+(x-270)*.88
+                y+=-46 if sprite.kind=="owl" else 285*k*(1-scale)
+                k*=scale
             talking=role==name and chunk.start<=t<chunk.end
             mood="shock" if "?" in sub or (name==target and "!" in sub) else "angry" if "!" in sub else "smile" if i%3==0 else "calm"
             cues=[piece.lower() for piece in re.split(r"[,.;]",s["direction"]) if name.casefold() in piece.casefold()]
             action=" ".join(cues) or ("point" if talking and j%3==1 else "guard" if name==target and mood=="shock" else "")
-            rig(im,name,self.specs[name],self.sprites.get(name),x,y,k,flip,t,talking,
+            rig(im,name,self.specs[name],sprite,x,y,k,flip,t,talking,
                 self.jaw[frame] if talking else 0,self.shapes[frame]>0,mood,action,beat,back)
         im=optics(im,item["edit"],i,t,local,u,item["seed"],panels=True)
         d=ImageDraw.Draw(im,"RGBA")

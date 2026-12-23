@@ -26,7 +26,7 @@ Nova (to Vale): Do you see that?
 Vale: It's moving!
 Narrator: They had ten seconds.
 
-Use /actor for custom art. Only labelled dialogue is spoken in directed scenes."""
+Describe original roles for automatic artwork. Only labelled dialogue is spoken in directed scenes."""
 
 
 def slot(text, now):

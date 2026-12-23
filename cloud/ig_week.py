@@ -33,6 +33,8 @@ def calendar(db, now):
     def add(when,title,state,deadline=None):
         if state in ("waiting","offered","open"):
             state = "review" if deadline and deadline>now.timestamp() else "expired"
+        if state=="needs_art":
+            state="waiting for cast choice"
         rows.append(dict(when=int(when.timestamp()),title=title,status=state))
 
     for job in db.execute("""SELECT * FROM jobs WHERE scheduled_at>=? AND scheduled_at<? AND status!='withdrawn'

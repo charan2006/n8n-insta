@@ -1028,7 +1028,7 @@ Spider-Man: What about me?"""
         self.assertTrue(item["fan"])
         self.assertEqual(item["directions"][1]["at"],4)
         self.assertEqual(item["place"],"hq")
-        with self.assertRaisesRegex(ValueError,"Artwork needed"):
+        with self.assertRaises(ensemble.MissingCast):
             ensemble.assets(item,server.STATE)
         self.assertEqual(ensemble.asset_file(server.STATE,"Tony"),ensemble.asset_file(server.STATE,"Iron Man"))
         self.assertEqual(ensemble.names("Thor, Loki, Captain America, Scarlet Witch, Doctor Strange, Wolverine, Deadpool and Thanos"),
@@ -1055,23 +1055,93 @@ Spider-Man: What about me?"""
             self.assertIn("paused",self.batch_action(201,"approve"))
             self.assertFalse(server.lookup("script-bulk-201-3"))
             command("/marvel resume")
-            self.assertIn("Queued 2",self.batch_action(201,"approve"))
+            self.assertIn("original cast",self.batch_action(201,"approve"))
+            self.assertIn("Queued 2",self.batch_action(201,"original"))
             self.assertEqual(server.lookup("script-199")["status"],"paused")
             self.assertIsNone(server.lookup("script-bulk-201-1")["decision"])
+        self.graph.assert_not_called()
+
+    def test_unavailable_cast_offers_original_designs_once_without_upload_prompt(self):
+        source="""/script 1/30 | tomorrow 16:00 | Iron Man Returns | comic
+[CAST]
+Tony: original request
+Doom: rival
+Peter: visitor
+[SCENE]
+[00:00] Wide. Tony left, Doom center, Spider-Man right.
+[DIALOGUE]
+Tony (to Doom): Peter, wait!
+Doom: Welcome back, Tony Stark.
+Peter: Did I miss something?"""
+        with server.database() as db:
+            db.execute("UPDATE render_settings SET paused=0 WHERE name='marvel'")
+        with patch.object(server,"dispatch") as dispatch:
+            draft=self.import_draft(306,source)
+            card=delivery.telegram.call_args.kwargs
+            self.assertIn("Use original cast",card["reply_markup"])
+            self.assertNotIn("/actor",card["text"])
+            self.assertNotIn("PNG",card["text"])
+            self.assertIn("Iron Man →",card["text"])
+            self.assertFalse(server.lookup("script-306"))
+            self.assertIn("original cast",self.batch_action(306,"approve"))
+            self.assertIn("no longer",self.batch_action(306,"original",4321))
+            dispatch.assert_not_called()
+            self.assertIn("Queued one",self.batch_action(306,"original"))
+            self.assertIn("no longer",self.batch_action(306,"original"))
+            dispatch.assert_called_once()
+        job=server.lookup("script-bulk-306-1")
+        self.assertEqual(job["edit"],"comic")
+        self.assertEqual(job["status"],"queued")
+        self.assertIsNone(job["decision"])
+        item=json.loads(job["script"])
+        self.assertEqual(len(item["cast"]),3)
+        roles=json.loads(draft["preview"])["replacements"]
+        first,second,third=[roles[name][0] for name in ("Iron Man","Doctor Doom","Spider-Man")]
+        self.assertEqual(item["lines"][0],[first,third+", wait!",None])
+        self.assertEqual(item["addresses"][0],second)
+        self.assertEqual(item["title"],first+" Returns")
+        self.assertNotIn("Tony",job["script"])
+        self.assertIn(first+" left",item["directions"][0]["text"])
+        self.assertFalse(ensemble.missing_cast(item,server.STATE))
+        self.graph.assert_not_called()
+
+    def test_existing_unseen_episode_gets_one_bound_recast_card_after_restart(self):
+        command="/script 1/30 | tomorrow 16:00 | Iron Man Returns | comic\nTony: Wait!"
+        params=server.scripted.parse(command,datetime.now(server.IST))
+        with server.database() as db:
+            db.execute("UPDATE render_settings SET paused=0 WHERE name='marvel'")
+        with patch.object(server,"dispatch"):
+            server.enqueue("script-42",params)
+            server.write("script-42",status="needs_art")
+            delivery.telegram.return_value={"message_id":808}
+            for _ in range(2):
+                server.recover()
+                bulk.IMPORTS.submit(lambda:None).result(timeout=5)
+            delivery.telegram.assert_called_once()
+            self.assertEqual(server.lookup("script-42")["script"],params["script"])
+            self.assertIn("no longer",self.batch_action("held-script-42","original",807))
+            self.assertIn("Queued one",self.batch_action("held-script-42","original",808))
+            self.assertIn("no longer",self.batch_action("held-script-42","original",808))
+            job=server.lookup("script-42")
+            self.assertEqual(job["status"],"queued")
+            self.assertEqual(job["scheduled_at"],params["scheduled_at"])
+            self.assertIsNone(job["message"])
+            self.assertIsNone(job["decision"])
+            self.assertNotIn("Iron Man",job["topic"])
         self.graph.assert_not_called()
 
     def test_art_search_ranks_relevant_cutouts_and_reuses_the_winner(self):
         import cast_search
         from PIL import Image
-        item=ensemble.parse("The blue wizard Elwin walked five miles.","A return")
-        self.assertEqual(item["cast"],{"Elwin":"blue wizard"})
+        item=ensemble.parse("The green wizard Elwin walked five miles.","A return")
+        self.assertEqual(item["cast"],{"Elwin":"green wizard"})
         self.assertFalse(ensemble.marvel("A vision of the thing I saw five miles away."))
         base=dict(source="rawpixel",license="cc0",mature=False,title="Wizard png sticker")
         candidates=[dict(base,id="other",url="other",title="Knight illustration"),
-                    dict(base,id="small",url="small",title="Blue wizard png sticker"),
+                    dict(base,id="small",url="small",title="Green wizard png sticker"),
                     dict(base,id="bad",url="bad",license="by-nc"),
                     dict(base,id="plain",url="plain"),
-                    dict(base,id="best",url="best",title="Blue wizard illustration")]
+                    dict(base,id="best",url="best",title="Green wizard illustration")]
         def fetch(url):
             if url=="small":
                 raise ValueError("too small")
