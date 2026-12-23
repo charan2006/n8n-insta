@@ -648,6 +648,17 @@ class ApprovalTest(unittest.TestCase):
             self.assertEqual(server.timed_release("script-%")[0],200)
         self.graph.assert_not_called()
 
+    def test_withdraw_pending_demo_requires_matching_card(self):
+        key = "script-master-"+"a"*32
+        with patch.object(server,"dispatch"):
+            server.enqueue(key,dict(topic="Reference only"))
+        server.write(key,status="offered",message=69,deadline=int(time.time())+600)
+        self.assertEqual(server.withdraw_master(key,70)[0],409)
+        self.assertEqual(server.withdraw_master(key,69)[0],200)
+        self.assertIn("no longer",server.decide_timed(key,"approve",69))
+        self.assertEqual(server.lookup(key)["status"],"withdrawn")
+        self.graph.assert_not_called()
+
     def test_story_rotation_and_telegram_edit(self):
         import stories
         with patch.object(server,"dispatch"):
@@ -686,7 +697,7 @@ class ApprovalTest(unittest.TestCase):
     def test_story_daily_snapshot_retry_and_unanswered_expiry(self):
         day=datetime(2027,1,1,11,45,tzinfo=server.IST)
         stamp=int(day.replace(hour=15,minute=0).timestamp())
-        with patch.object(server,"dispatch"):
+        with patch.object(server,"dispatch"),patch.object(server,"inside_daily",return_value=(200,{})):
             for hour in (8,10,15,23):
                 self.assertTrue(server.hourly(day.replace(hour=hour))[1]["story"]["outside_window"])
             info=server.hourly(day)[1]["story"]
@@ -698,13 +709,76 @@ class ApprovalTest(unittest.TestCase):
         with server.database() as db:
             rows=server.ig_week.calendar(db,day)
         self.assertEqual(sum(r["when"]==stamp for r in rows),1)
-        self.assertEqual(len(rows),21)
+        self.assertEqual(len(rows),28)
         server.write(key,status="offered",message=240,deadline=stamp)
         with patch.object(server.time,"time",return_value=stamp):
             self.assertIn("no longer",server.decide_timed(key,"approve",240))
             server.timed_release("script-%")
             self.assertEqual(server.lookup(key)["status"],"expired")
         self.graph.assert_not_called()
+
+    def test_inside_out_overnight_generation_and_catch_up(self):
+        import inside
+        day=datetime(2026,12,29,20,45,tzinfo=server.IST)
+        slot=day.replace(day=30,hour=11)
+        with patch.object(server,"dispatch"):
+            self.assertTrue(server.inside_daily(day-timedelta(days=1))[1]["launch_week"])
+            code,info=server.inside_daily(day)
+            self.assertEqual(code,202)
+            key=info["id"]
+            self.assertEqual(key,"script-inside-2026-12-30")
+            self.assertEqual(server.lookup(key)["scheduled_at"],int(slot.timestamp()))
+            self.assertEqual(server.lookup(key)["part"],8)
+            self.assertIsNone(server.lookup(key)["edit"])
+            server.write(key,status="failed",stage="voice")
+            self.assertTrue(server.inside_daily(day+timedelta(hours=1))[1]["retry"])
+            server.write(key,status="rejected",stage="preview",message=172,decision="reject")
+            self.assertTrue(server.inside_daily(slot.replace(hour=9))[1]["duplicate"])
+            self.assertEqual(server.lookup(key)["status"],"rejected")
+            self.assertTrue(server.inside_daily(slot)[1]["outside_window"])
+            with server.database() as db:
+                rows=server.ig_week.calendar(db,day)
+            self.assertEqual([x["status"] for x in rows if x["when"]==slot.timestamp()],["rejected"])
+        launch=[inside.write(inside.START+timedelta(days=i)) for i in range(7)]
+        for key in ("obj","scene","title"):
+            self.assertEqual(len(set(item[key] for item in launch)),7)
+        self.assertTrue(all(len(item["lines"])==8 for item in launch))
+        self.graph.assert_not_called()
+
+    def test_inside_out_approval_survives_both_release_wakes(self):
+        import inside
+        slot=datetime(2026,12,23,11,45,tzinfo=server.IST)
+        before=slot-timedelta(minutes=10)
+        item=inside.write(slot.date())
+        data=b"wind chime master"
+        digest=hashlib.sha256(data).hexdigest()
+        metadata=dict(title=item["title"],caption=item["caption"],inside=True,when="2026-12-23 11:45")
+        with patch.object(server,"datetime",wraps=datetime) as clock, \
+             patch.object(server.time,"time",return_value=before.timestamp()), \
+             patch.object(server,"inspect_video",return_value=dict(seconds=30,digest=digest,
+                         bytes=len(data),caption=item["caption"])),patch.object(delivery,"reserve_wake") as wake:
+            clock.now.return_value=before
+            delivery.telegram.return_value=dict(message_id=70)
+            bad=dict(metadata,when="2026-12-23 15:00")
+            self.assertEqual(server.script_preview(bad,digest,io.BytesIO(data),len(data))[0],400)
+            code,info=server.script_preview(metadata,digest,io.BytesIO(data),len(data))
+            self.assertEqual(code,201)
+            key=info["id"]
+            self.assertEqual(info["deadline"],slot.timestamp())
+            wake.assert_called_once_with(int(slot.timestamp()))
+            self.assertIn("no longer",server.decide_timed(key,"approve",69))
+            self.assertIn("scheduled",server.decide_timed(key,"approve",70))
+            self.assertEqual(server.timed_release("script-%")[0],200)
+            self.graph.assert_not_called()
+        with patch.object(server.time,"time",return_value=slot.timestamp()), \
+             patch.object(server,"story_daily",return_value=(200,{"duplicate":True})):
+            server.hourly(slot)
+            server.timed_release("script-%")
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.lookup(key)["status"],"posted")
+            self.assertEqual(self.graph.call_count,4)
+            self.assertEqual(server.timed_release("script-%")[0],200)
 
     def test_story_launch_upload_owns_day_and_cannot_post_before_three(self):
         import stories

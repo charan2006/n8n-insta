@@ -4,6 +4,24 @@
 
 Open the private Telegram bot. **08:00 IST** starts the morning show. The evening show renders at **18:30 IST** and releases approved videos at **19:00 IST**. Instagram processing takes additional time. Tap **Post to Instagram** or **Post now instead** to publish the exact reviewed file immediately. A dated approval schedules it. **Reject** or no decision within 90 minutes prevents publication of that preview. If a publish result is uncertain, check Instagram before submitting the topic again.
 
+### Inside Out · 11:45 IST daily
+
+The Dec 23–29 launch consists of seven new sound experiments. Each uses the cel-shaded studio from the separate music-box demo, eight camera sequences, Hindi narration and highlighted Roman Hindi captions. The English SRT is a separate file. The shared performance score synchronizes strikes, graphics and audio. The launch masters are rendered at 1080×1920. The memory-limited worker renders the scene at 540×960 and scales it to 1080×1920 for encoding.
+
+From Dec 29 at 20:45 IST the hourly maintenance wake prepares the next day's 11:45 episode. The director cycles seven physical models through different sets; Gemini writes new questions and lines with recent episodes and model-specific facts as constraints. Before a review has been sent, failures can retry on overnight and morning maintenance wakes. The job key `script-inside-YYYY-MM-DD` covers exactly one slot. Approve the private Telegram card before 11:45 IST. Unanswered and rejected cards do not publish. The reserved script wake and hourly check both route through the same timed release gate. The 3 PM story is prepared after that check.
+
+Run from the repository root with the renderer dependencies installed (`moderngl`, `numpy`, `Pillow`, `ffmpeg`, and the vendored purffle package). For voice recording use the same Python environment as the other cloud voice passes. For previews and rendering use desktop GL on macOS or EGL on Linux. Example for episode 1:
+
+```sh
+export PYTHONPATH=vendor/purffle-shorts
+python3 scripts/inside_export.py voice 1
+python3 scripts/inside_export.py preview 1
+python3 scripts/inside_export.py render 1
+python3 scripts/inside_export.py review 1 --domain "$HOST"
+```
+
+Files are under `data/work/inside/<episode>/`. The review command checks the episode date, title, spoken script, subtitles and master format before upload. An operator can withdraw an undecided generic master through `/withdraw-master` using its exact job ID and Telegram message ID. Withdrawal cannot modify approved content.
+
 ### Three O'Clock Stories · 15:00 IST daily
 
 An independent, approval-only anthology, starting December 23, 2026. Each episode has a self-contained story, a new cast, Hindi voiceover, English captions and a closing question. The first seven episodes have hand-directed blocking. Future days use the configured Gemini model for a seven-shot screenplay, with a rotating brief, a recent-cast exclusion list and a new visual seed. The renderer draws the actors, props, sets, cuts and captions locally in the cloud worker. No external video-generation subscription is needed.

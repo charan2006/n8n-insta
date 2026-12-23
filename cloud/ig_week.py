@@ -7,6 +7,7 @@ import chintu
 import episodes
 import evenings
 import stories
+import inside
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -34,7 +35,7 @@ def calendar(db, now):
             state = "review" if deadline and deadline>now.timestamp() else "expired"
         rows.append(dict(when=int(when.timestamp()),title=title,status=state))
 
-    for job in db.execute("""SELECT * FROM jobs WHERE scheduled_at>=? AND scheduled_at<?
+    for job in db.execute("""SELECT * FROM jobs WHERE scheduled_at>=? AND scheduled_at<? AND status!='withdrawn'
                              AND (id LIKE 'script-%' OR id LIKE 'chintu-%' OR id LIKE 'burst-%')""",
                           (start.timestamp(),stop.timestamp())):
         title = job["topic"]
@@ -53,6 +54,10 @@ def calendar(db, now):
     for i in range(7):
         day = start+timedelta(days=i)
         tag = day.date().isoformat()
+        if day.date()>=inside.START and not db.execute("SELECT 1 FROM jobs WHERE id=?",
+                                                       ("script-inside-"+tag,)).fetchone():
+            slot=day.replace(hour=11,minute=45)
+            add(slot,inside.episode(day.date())["topic"],"planned review" if slot>now else "skipped")
         if day.date()>=stories.START and not db.execute("SELECT 1 FROM jobs WHERE id=?",
                                                         ("script-story-"+tag,)).fetchone():
             item=stories.launch(day.date())

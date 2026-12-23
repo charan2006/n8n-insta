@@ -66,6 +66,8 @@ def preview(job, video):
                    "Approve before the slot. Reject or no response skips this video.")
         if job["id"].startswith("script-story-"):
             caption = "3 PM STORY · "+job["topic"][:120]+"\n"+caption
+        elif job["id"].startswith("script-inside-"):
+            caption = "11:45 AM · INSIDE OUT\n"+caption
         elif job.get("edit"):
             caption = "Edit: "+job["edit"]+"\n"+caption
     elif job["id"].startswith(("manual-","tale-")) and job.get("edit"):

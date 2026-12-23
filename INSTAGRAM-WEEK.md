@@ -2,6 +2,20 @@
 
 The live status for each Reel is in `/week`. All scheduled times are IST. Each new preview needs its own Telegram approval.
 
+## Inside Out · 11:45 AM daily
+
+Seven 30-second experiments about sound. The music-box demonstration is a style reference only.
+
+| Day | Episode | Setting | Listening challenge |
+|---|---|---|---|
+| Wed 23 | The Silent Wind | Mountain veranda | Why does the chime fall silent while the leaf keeps moving? |
+| Thu 24 | One Flick, Two Sounds | Cycle repair lane | Hear the difference between the impact and the ringing brass. |
+| Fri 25 | The Christmas Code | Snowy cabin | Name a carol from three glockenspiel bars. |
+| Sat 26 | A Song in a Scratch? | Record shop | Follow a single spiral and listen as the record speeds up. |
+| Sun 27 | The Dancing Grains | Rooftop concert | Predict how high rice will bounce on a drumhead. |
+| Mon 28 | Race the Tick | Piano studio | Will moving the metronome weight down slow it down? |
+| Tue 29 | The Invisible Ruler | Beach boardwalk | Hear the octave hiding halfway along a guitar string. |
+
 ## Three O'Clock Stories · 15:00 daily
 
 | Day | Film | Editing style | Story |

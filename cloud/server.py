@@ -27,6 +27,7 @@ import chintu
 import scripted
 import ig_week
 import stories
+import inside
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -64,6 +65,19 @@ def qc(folder, job=None):
     subtitles=(folder / "captions.srt").read_text()
     custom = bool(job and job.get("script"))
     motion=meta["animation_engine"]=="StoryMotion"
+    if meta["animation_engine"]=="InsideOut":
+        item = meta["script"]
+        day = inside.START + timedelta(days=item["index"])
+        plan = inside.episode(day)
+        if (job and job["id"]!="script-inside-"+day.isoformat()
+                or any(item[k]!=plan[k] for k in ("scene","obj","setting"))
+                or meta["voice"]!="edge:hi-IN-MadhurNeural" or meta["caption_language"]!="en"
+                or meta["description"]!=item["caption"] or len(item["lines"])!=8
+                or re.search("[\u0900-\u097f]",subtitles)
+                or [c.splitlines()[-1] for c in subtitles.strip().split("\n\n")]!=[r[2] for r in item["lines"]]
+                or day<inside.AUTO and any(item[k]!=v for k,v in inside.write(day).items())):
+            raise ValueError("Inside Out episode mismatch")
+        return inspect_video(video,meta["description"],True,duration_range=(29.95,30.08))
     series=bool(job and job.get("part") and not custom and job.get("series_no") is not None)
     if series and (meta.get("part")!=job["part"] or meta.get("series")!=episodes.concept(job["series_no"])[0]
                    or not subtitles.strip()):
@@ -118,7 +132,12 @@ def inspect_video(video,text,series, *, duration_range=(15,20.08)):
 
 def render(job):
     key = job["id"]
-    if key.startswith(("tale-","manual-","script-story-")):
+    if key.startswith("script-inside-"):
+        with database() as db:
+            job["avoid"] = [r[0] for r in db.execute("""SELECT topic || ' ' || COALESCE(caption,'')
+                      FROM jobs WHERE id LIKE 'script-inside-%' AND id!=?
+                      ORDER BY scheduled_at DESC LIMIT 21""",(key,))]
+    elif key.startswith(("tale-","manual-","script-story-")):
         with database() as db:
             job["avoid"]=[r[0] for r in db.execute("""SELECT topic FROM jobs WHERE id!=? AND
                           (id LIKE 'script-story-%' OR id LIKE 'tale-%' OR id LIKE 'manual-%')
@@ -160,7 +179,9 @@ def render(job):
                 timer.cancel()
         folder = Path(tmp)
         result = qc(folder, job)
-        if key.startswith(("script-story-","tale-","manual-")):
+        if key.startswith("script-inside-"):
+            result["topic"] = json.loads((folder/"metadata.json").read_text())["script"]["topic"]
+        elif key.startswith(("script-story-","tale-","manual-")):
             item = json.loads((folder/"metadata.json").read_text())["script"]
             result["topic"] = f"{item['title']} · {item['cast']} · {item['edit']}"
         shutil.copyfile(folder / "short.mp4", STATE / f"{key}.mp4")
@@ -310,7 +331,7 @@ def enqueue(key, data):
             selection = db.execute("DELETE FROM next_edit WHERE id=1 RETURNING edit").fetchone()
             if selection:
                 requested=selection[0]
-        edit = None if key.startswith("draft-") else stories.choose_edit(db,key,requested)
+        edit = None if key.startswith(("draft-","script-inside-")) else stories.choose_edit(db,key,requested)
         db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part,script,scheduled_at,edit)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
                          data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at"),edit))
@@ -547,6 +568,15 @@ def script_preview(metadata,digest,stream,size):
     if (not 0<size<40_000_000 or not re.fullmatch("[a-f0-9]{64}",digest)
             or not 1<=len(title)<=55 or not scripted.english(title) or not 1<=len(caption)<=650):
         return 400,{}
+    if metadata.get("inside"):
+        slot = datetime.fromtimestamp(when,IST)
+        if not inside.START<=slot.date()<inside.AUTO or (slot.hour,slot.minute)!=(11,45):
+            return 400,{}
+        item = inside.write(slot.date())
+        if title!=item["title"] or caption!=item["caption"]:
+            return 400,{}
+        return offer_master("script-inside-"+slot.date().isoformat(),item["index"]+1,
+                            digest,stream,size,now,when,item)
     if metadata.get("anthology"):
         slot = datetime.fromtimestamp(when,IST)
         film = stories.launch(slot.date())
@@ -556,6 +586,20 @@ def script_preview(metadata,digest,stream,size):
         return offer_master(key,1,digest,stream,size,now,when,film)
     return offer_master("script-master-"+digest[:32],1,digest,stream,size,now,when,
                         dict(title=title,caption=caption))
+
+
+def withdraw_master(key, message):
+    """Withdraw only an undecided uploaded preview, matched to its review card."""
+    if not re.fullmatch(r"script-master-[a-f0-9]{32}",key):
+        return 400,{}
+    with database() as db:
+        match=db.execute("""UPDATE jobs SET status='withdrawn' WHERE id=? AND message=?
+                            AND status='offered' AND decision IS NULL RETURNING id""",
+                         (key,message)).fetchone()
+    if not match:
+        return 409,{}
+    (STATE/(key+".mp4")).unlink(missing_ok=True)
+    return 200,{"id":key,"withdrawn":True}
 
 
 def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
@@ -580,7 +624,8 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
             delivery.verify({"digest":digest},src)
             if custom:
                 item, total, name, stage = custom, 1, custom["title"], "script"
-                result = inspect_video(src,custom["caption"],True,duration_range=(3,60))
+                duration_range = (29.95,30.08) if key.startswith("script-inside-") else (3,60)
+                result = inspect_video(src,custom["caption"],True,duration_range=duration_range)
                 caption = result["caption"]
                 delivery.reserve_wake(scheduled)
             elif comedy:
@@ -601,6 +646,8 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
             deadline = int(min(now+timedelta(minutes=90),midnight).timestamp())
         edit = custom.get("edit") if custom else None
         topic = f"{name} · {custom['cast']} · {edit}" if edit else f"{name} · Part {part}/{total}"
+        if key.startswith("script-inside-"):
+            topic, total = custom["topic"], 7
         msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=total,topic=topic,edit=edit,
                                   title=item["title"],burst_at=scheduled,scheduled_at=scheduled,deadline=deadline),video)
         with database() as db:
@@ -678,10 +725,40 @@ def story_daily(now=None):
 
 
 def hourly(now=None):
-    """Reuse the hourly :15 UTC maintenance wake; the first midday check is 11:45 IST."""
-    dispatch()
+    """At 11:45 prioritise today's approved release over the 3 PM render."""
+    now = now or datetime.now(IST)
+    if (now.hour,now.minute)==(11,45):
+        timed_release("script-inside-%")
+    else:
+        dispatch()
+    _,studio=inside_daily(now)
     _,story=story_daily(now)
-    return 200,{"story":story}
+    return 200,{"story":story,"inside":studio}
+
+
+def inside_daily(now):
+    """Prepare tomorrow at 20:45 IST, with overnight/morning catch-up checks."""
+    if 10<=now.hour<20 or now.hour==7:
+        return 200,{"outside_window":True}
+    slot=now.replace(hour=11,minute=45,second=0,microsecond=0)
+    if now.hour>=20:
+        slot+=timedelta(days=1)
+    day=slot.date()
+    if day<inside.AUTO:
+        return 200,{"launch_week":True}
+    plan=inside.episode(day)
+    key="script-inside-"+day.isoformat()
+    # Retry only a pre-review failure. Never replace a reviewed or published master.
+    with database() as db:
+        retry = db.execute("""UPDATE jobs SET status='queued',stage='retry'
+                WHERE id=? AND status IN ('interrupted','failed') AND message IS NULL
+                AND decision IS NULL AND container IS NULL AND media IS NULL
+                AND COALESCE(stage,'') NOT IN ('preview','instagram') RETURNING id""",(key,)).fetchone()
+    if retry:
+        dispatch()
+        return 202,{"id":key,"retry":True}
+    return enqueue(key,dict(topic=plan["topic"],duration=30,part=plan["index"]+1,
+                            scheduled_at=int(slot.timestamp()),style="explainer"))
 
 
 def decide_burst(key, action, message, now=None):
@@ -1070,6 +1147,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ready": True})
             if self.path == "/week":
                 return self.reply(200, {"rows":week()})
+            if LIVE and self.path == "/withdraw-master":
+                return self.reply(*withdraw_master(data["id"],data["message"]))
             if self.path == "/series-sample":
                 return self.reply(*series_sample())
             if LIVE and self.path == "/move-to-today":

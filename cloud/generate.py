@@ -26,6 +26,19 @@ def main():
             print(f"progress:{round((percent-72)*5)}", flush=True)
             reported = time.monotonic()
 
+    if job["id"].startswith("script-inside-"):
+        from datetime import date
+        import inside
+        import inside_render
+        progress("script",0,"")
+        day = date.fromisoformat(job["id"][-10:])
+        item = inside.write(day,settings,job.get("avoid",[]))
+        progress("voice",0,"")
+        data = inside_render.record(Path.cwd(),item)
+        progress("render",72,"")
+        inside_render.produce(Path.cwd(),data,low=True)
+        return
+
     if job.get("script"):
         import scripted
         import stories
