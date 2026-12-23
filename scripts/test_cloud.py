@@ -1129,6 +1129,43 @@ Peter: Did I miss something?"""
             self.assertIn("#IronMan",job["caption"])
         self.graph.assert_not_called()
 
+    def test_delete_script_part_removes_only_older_unpublished_episodes_on_slot(self):
+        stamp=1798108200
+        cutoff=2000
+        with patch.object(server,"dispatch"):
+            with server.database() as db:
+                for key,part,status,when,created in (("script-1a",1,"rejected",stamp,1000),
+                                                     ("script-1b",1,"paused",stamp,1001),
+                                                     ("script-1c",1,"posted",stamp,1002),
+                                                     ("script-1d",1,"needs_art",stamp,2001),
+                                                     ("script-2a",2,"rejected",stamp,1003),
+                                                     ("script-1e",1,"rejected",stamp+60,1004)):
+                    db.execute("""INSERT INTO jobs(id,topic,status,part,scheduled_at,script,created)
+                                  VALUES(?,?,?,?,?,?,?)""",
+                               (key,"Part %s"%part,status,part,when,'{"cast":{}}',created))
+                db.execute("INSERT INTO script_batches(id,status,created) VALUES('held-script-1a','original',unixepoch())")
+                db.execute("INSERT INTO script_batches(id,status,created) VALUES('held-script-1c','original',unixepoch())")
+        code,listing=server.script_part_rows(1,stamp)
+        self.assertEqual(code,200)
+        self.assertEqual([r["id"] for r in listing["rows"]],["script-1a","script-1b","script-1c","script-1d"])
+        self.assertEqual(server.delete_script_part(1,"bad",cutoff)[0],400)
+        self.assertEqual(server.delete_script_part(1,stamp,None)[0],400)
+        code,result=server.delete_script_part(1,stamp,cutoff)
+        self.assertEqual(code,200)
+        self.assertEqual({r["id"] for r in result["deleted"]},{"script-1a","script-1b"})
+        self.assertEqual({r["id"] for r in result["kept"]},{"script-1c"})
+        self.assertFalse(server.lookup("script-1a"))
+        self.assertFalse(server.lookup("script-1b"))
+        self.assertEqual(server.lookup("script-1c")["status"],"posted")
+        self.assertEqual(server.lookup("script-1d")["status"],"needs_art")
+        self.assertEqual(server.lookup("script-2a")["status"],"rejected")
+        self.assertEqual(server.lookup("script-1e")["status"],"rejected")
+        with server.database() as db:
+            rows={r["id"] for r in db.execute("SELECT id FROM script_batches")}
+        self.assertNotIn("held-script-1a",rows)
+        self.assertIn("held-script-1c",rows)
+        self.graph.assert_not_called()
+
     def test_story_hashtags_only_reflect_present_characters_and_context(self):
         reply=ensemble.parse("Mira: Are you there?\nVale: Kid, I can hear you.","A message")
         self.assertEqual(list(reply["cast"]),["Mira","Vale"])

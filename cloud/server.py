@@ -725,6 +725,38 @@ def restore_draft(key,message,digest,names):
     return 201,{"id":key+"-restored","status":"paused"}
 
 
+def script_part_rows(part, scheduled_at):
+    """Read Part entries for one slot without changing jobs."""
+    if not isinstance(part,int) or part<1 or not isinstance(scheduled_at,int):
+        return 400,{}
+    with database() as db:
+        rows=db.execute("""SELECT id,topic,status,created,message FROM jobs WHERE id LIKE 'script-%'
+                           AND part=? AND scheduled_at=? ORDER BY created,id""",(part,scheduled_at)).fetchall()
+    return 200,{"rows":[dict(row) for row in rows]}
+
+
+def delete_script_part(part, scheduled_at, before):
+    """Remove older unpublished Part rows on one slot while preserving approved media and newer submissions."""
+    if (not isinstance(part,int) or part<1 or not isinstance(scheduled_at,int)
+            or not isinstance(before,int) or before<=0):
+        return 400,{}
+    safe={"rejected","paused","failed","expired","withdrawn","interrupted","needs_art"}
+    deleted, kept = [], []
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows=db.execute("""SELECT id,topic,status,created FROM jobs WHERE id LIKE 'script-%' AND part=?
+                           AND scheduled_at=? AND script IS NOT NULL AND COALESCE(created,0)<? ORDER BY created,id""",
+                        (part,scheduled_at,before)).fetchall()
+        for row in rows:
+            if row["status"] not in safe:
+                kept.append(dict(row))
+                continue
+            db.execute("DELETE FROM jobs WHERE id=? AND status=?",(row["id"],row["status"]))
+            db.execute("DELETE FROM script_batches WHERE id=?",("held-"+row["id"],))
+            deleted.append(dict(row))
+    return 200,{"deleted":deleted,"kept":kept}
+
+
 def withdraw_master(key, message):
     """Withdraw only an undecided uploaded preview, matched to its review card."""
     if not re.fullmatch(r"script-master-[a-f0-9]{32}",key):
@@ -1363,6 +1395,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(*withdraw_master(data["id"],data["message"]))
             if LIVE and self.path == "/restore-draft":
                 return self.reply(*restore_draft(data["id"],data["message"],data["digest"],data["names"]))
+            if LIVE and self.path == "/script-part":
+                return self.reply(*script_part_rows(data["part"],data["scheduled_at"]))
+            if LIVE and self.path == "/delete-script-part":
+                return self.reply(*delete_script_part(data["part"],data["scheduled_at"],data["before"]))
             if self.path == "/series-sample":
                 return self.reply(*series_sample())
             if LIVE and self.path == "/move-to-today":
