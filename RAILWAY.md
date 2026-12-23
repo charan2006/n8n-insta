@@ -10,7 +10,7 @@ Starting 23 Dec 2026 at 13:30 IST, the worker makes an original Instagram tip fo
 
 The hourly `/expire` wake fills the next four slots, gradually extending the lead to eleven hours in the evening for overnight approvals. A dated `script-hour-YYYYMMDD-HH30` key prevents duplicates across uploads, generation and retries. Each reviewed master has a digest and its own Supabase release wake. At 18:30 the evening wake checks for the approved hourly release before starting a new evening render. The morning show, Inside Out, stories and Chintu & Bot keep their own keys.
 
-`cloud/creator_hour.py` supplies four launch walkthroughs, four worked examples and then rotating Gemini briefs that exclude recent titles. `cloud/gold_stage.py` and `cloud/gold_render.py` create the illustrated phone, moving type, Hindi narration, highlighted Roman Hindi captions, music and effects. The branded reference edit stays outside the deployment and queue. Launch masters can be rendered with `python /show/gold_render.py 1 2 3 4` from the mounted work directory with the same Docker environment as the stories below. Use `--preview` for contact sheets. `python3 scripts/creator_export.py` checks and packages the originals; `--review "$HOST"` also submits them for the four private decisions.
+`cloud/creator_hour.py` supplies four launch walkthroughs, four worked examples and then rotating Gemini briefs that exclude recent titles. `cloud/gold_stage.py` and `cloud/gold_render.py` create the illustrated phone, moving type, Hindi narration, highlighted Roman Hindi captions, music and effects. If a manually submitted master or script already reserves a slot, the hourly generator skips it. Launch masters can be rendered with `python /show/gold_render.py 1 2 3 4` from the mounted work directory with the same Docker environment as the stories below. Use `--preview` for contact sheets. `python3 scripts/creator_export.py` checks and packages the originals; `--review "$HOST"` also submits them for the four private decisions.
 
 ### Inside Out · 11:45 IST daily
 
@@ -93,10 +93,26 @@ Bot: Yes. I also submitted it under my name.
 Chintu: My deadline is in five minutes!
 ```
 
-- One video per message. `3` and `3/7` are both valid. Each submission has its own review card. Telegram retries of the same update are deduplicated.
+- One command in a message queues an individual render. `3` and `3/7` are both valid. Each submission has its own review card. Telegram retries of the same update are deduplicated.
 - Use `today`, `tomorrow` or `YYYY-MM-DD` followed by a time in IST. A time alone means today. Allow enough time for rendering, queuing and review. The card expires at the selected time. Even Part 1 waits for its specified time. **Schedule** approves the reviewed file; rejection or no response skips it.
-- Provide an English title (55 characters max) and up to 90 spoken words in 14 short lines. Long narration is split at word boundaries. Plain lines use the first voice. Hindi in Devanagari gets automatic English subtitles unless supplied after `|`. English uses the submitted wording. The video runs to the dialogue length, up to 60 seconds.
+- Provide an English title (55 characters max) and up to 90 spoken words in 18 lines, capped at three words per second. Aim for 55–70 words per 30s. Plain lines are narration. Hindi in Devanagari gets automatic English subtitles unless supplied after `|`. English uses the submitted wording. The default is exactly 30s. Append `| comic | 25s` for a specific style and duration (15s–60s). Very long speech can fail the timing check; shorten it and resubmit.
 - The worker stores the script and release time on its persistent volume. It registers just the Unix minute in the service-only Supabase `reel_factory_wakes` table before sending the preview. Run `python3 scripts/cloud_schedule.py scripts --domain "$HOST"` once to install the table and `reel-factory-scripts` job. The database checks locally each minute; `/script-release` wakes Railway only at reserved times and 2, 5 and 15 minutes later. The worker checks approval, time and file hash. Expired jobs cannot enter the publication queue.
+
+#### Bulk import
+
+Paste 2–30 commands in one message, each starting a new line, or send a UTF-8 `.txt` document (up to 256 KiB, 8192 characters per command). `/help` supplies examples with upcoming dates. See the [sample batch](README.md#schedule-your-own-script-from-telegram).
+
+The preview lists every episode, IST slot, title, style, duration and any errors. **Edit** closes the draft and returns a TXT to correct and upload. **Cancel** discards it. **Approve All** requires every command to pass, rechecks reservations and commits the complete queue in one transaction. Relative dates are fixed when imported. Existing episode numbers in an active numbered run and existing slots are protected. Rendering runs in the background within a rolling 72-hour window. Every finished video needs its own approval.
+
+#### Directed scenes and artwork
+
+See [the example screenplay](scripts/ensemble_demo.txt). Use `[CAST]` to define speakers and appearances, `[SCENE]` with `[00:03]` or `[00:03–00:06]` for shots and actions, then `[DIALOGUE]` with `Name (to Other): words`. Only labelled lines are spoken in a directed script. Narration is off camera unless the cast specifies a visible narrator. The director uses 2–4 second shots at 1080×1920, 30 fps. Voice timing drives word highlights and mouth movement; translated words are paced across the spoken line.
+
+For original characters, a role such as `Elwin: blue wizard` enables Openverse search for public-domain role illustrations. Only a generic role keyword is sent. The renderer checks metadata, resolution, detail, contrast and silhouette, then caches selected cutouts (12 MB total). Unmatched original roles use local jointed illustrations. For custom art, attach a transparent PNG as a file captioned `/actor NAME`. A four-pose horizontal strip (listening, small mouth, open mouth, reaction) gives more precise mouth animation than a single standing portrait. Recognized Marvel roles require supplied artwork; their previews are marked as fictional fan theories.
+
+`/marvel` shows the persistent rendering switch. `/marvel pause` holds unfinished Marvel scripts; `/marvel resume` allows new submissions only. Old paused jobs stay paused. Previously offered or approved masters retain their individual deadlines and decisions. Reject any unwanted existing previews before submitting replacements.
+
+For low disk space, provision a **private** Supabase bucket named `reel-factory-private` in the service project. The worker verifies the remote SHA-256 before offloading a local review master, then verifies it again on retrieval before approved publication. Terminal copies are cleaned up during hourly maintenance.
 
 ### Evening series
 

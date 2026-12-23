@@ -38,15 +38,19 @@ With the [Railway deployment](RAILWAY.md), Supabase Cron triggers Studio3D. Send
 
 ### Schedule your own script from Telegram
 
-Send **one message per part** to the private bot. Type `/script` alone for instructions.
+Send one `/script` for an individual video, paste up to 30 commands together, or attach a UTF-8 `.txt` file. Type `/help` for bulk examples or `/script` for scene syntax.
 
 ```text
-/script 2/7 | tomorrow 5:15 PM | Deadline Panic
+/script 1/30 | tomorrow 16:10 | Deadline Panic | comic | 30s
 Chintu: Did you finish my assignment?
 Bot: Yes. I put my name on it.
+
+/script 2/30 | tomorrow 17:15 | The Missing Page | cinema
+Chintu: Where did you put my name?
+Bot: On the second page.
 ```
 
-The bot renders the submitted lines with Chintu and Bot, then sends a private preview. Tap **Schedule** before the time on the card. Instagram processing starts at that time. `2/7` labels this video; send separate messages for other parts. [Times, voices and limits](RAILWAY.md#custom-scripts).
+Review the batch summary in IST. **Edit** returns the text as a file, **Cancel** discards the draft, and **Approve All** reserves the slots for generation. Each rendered video still needs **Schedule** before its own deadline. [Times, artwork, voices and limits](RAILWAY.md#custom-scripts).
 
 Start with **AI Trip Club**: choose a weekend destination, split the budget, map the route, check the facts and make a rainy-day backup. **AI Kitchen** follows in a new market-themed set. Later series include email help, study skills and creative games. `/status` shows the next part. Manual requests are separate from the daily series.
 

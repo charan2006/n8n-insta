@@ -26,6 +26,9 @@ def produce(job,settings,progress,item=None,folder=None):
     if item is None:
         progress("script",0,"")
         item = stories.write(job,settings)
+    if item.get("ensemble"):
+        from ensemble_audio import produce as animate
+        return animate(job,item,settings,folder,progress)
     progress("voice",0,"")
     seconds,starts,chunks,mouth = perform(item,folder,job.get("voice") if not job.get("scheduled_at") else None)
     if seconds>60:

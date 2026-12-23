@@ -15,6 +15,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cloud"))
 import delivery
 import server
+import bulk
+import ensemble
 
 
 class ApprovalTest(unittest.TestCase):
@@ -22,7 +24,7 @@ class ApprovalTest(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(server, "STATE", Path(folder)))
         self.enterContext(patch.object(server, "LIVE", True))
-        self.enterContext(patch.dict(os.environ, TELEGRAM_CHAT_ID="123", IG_USER_ID="456",
+        self.enterContext(patch.dict(os.environ, TELEGRAM_CHAT_ID="123", TELEGRAM_BOT_TOKEN="test", IG_USER_ID="456",
                                      SUPABASE_URL="https://example.invalid", SUPABASE_SERVICE_KEY="test",
                                      SUPABASE_BUCKET="test"))
         self.enterContext(patch.object(delivery, "telegram"))
@@ -888,6 +890,232 @@ class ApprovalTest(unittest.TestCase):
         with patch.object(server,"enqueue") as enqueue:
             server.webhook({"update_id":1,"message":{"from":{"id":44},"chat":{"id":123},"text":text}})
             enqueue.assert_not_called()
+
+    def batch_source(self,count=30):
+        day=datetime.now(server.IST).date()+timedelta(days=1)
+        return "\n\n".join(
+            f"/script {i+1}/30 | {day+timedelta(days=i)} 16:00 | Signal {i+1} | "
+            + ("cinema | 25s" if not i else "comic")
+            + f"\nVeyra: Signal {i+1} received.\nTavi: Stand by." for i in range(count))
+
+    def import_draft(self,key,source=None,document=None):
+        msg={"from":{"id":123},"chat":{"id":123}}
+        if document:
+            msg["document"]=document
+        else:
+            msg["text"]=source
+        delivery.telegram.return_value={"message_id":key+500,"file_path":"documents/batch.txt"}
+        server.webhook(dict(update_id=key,message=msg))
+        bulk.IMPORTS.submit(lambda:None).result(timeout=5)
+        with server.database() as db:
+            return dict(db.execute("SELECT * FROM script_batches WHERE id=?",(str(key),)).fetchone())
+
+    def batch_action(self,key,action,message=None):
+        result=server.decide({"from":{"id":123},"message":{"chat":{"id":123},"message_id":message or key+500},
+                              "data":f"batch:{key}:{action}"})
+        bulk.IMPORTS.submit(lambda:None).result(timeout=5)
+        return result
+
+    def test_full_batch_draft_approval_and_individual_gates(self):
+        source=self.batch_source()
+        with patch.object(server,"dispatch") as dispatch,patch.object(delivery,"reserve_wake") as wake:
+            draft=self.import_draft(101,source)
+            self.assertEqual(draft["status"],"draft")
+            summary=bulk.summary(json.loads(draft["preview"]))
+            self.assertIn("Total: 30 · Valid: 30 · Failed: 0",summary)
+            self.assertIn("Signal 30 · comic · 30s",summary)
+            self.assertIn("Signal 1 · cinema · 25s",summary)
+            self.assertIn("Approve All",delivery.telegram.call_args.kwargs["reply_markup"])
+            self.assertFalse(server.lookup("script-bulk-101-1"))
+            self.assertIn("no longer",self.batch_action(101,"approve",999))
+            dispatch.assert_not_called()
+            self.assertIn("Queued 30",self.batch_action(101,"approve"))
+            self.assertIn("no longer",self.batch_action(101,"approve"))
+            self.import_draft(101,source)
+            dispatch.assert_called_once()
+            wake.assert_not_called()
+        with server.database() as db:
+            jobs=db.execute("SELECT * FROM jobs WHERE id LIKE 'script-bulk-%' ORDER BY scheduled_at").fetchall()
+        self.assertEqual(len(jobs),30)
+        for n,job in enumerate(jobs,1):
+            self.assertEqual(job["part"],n)
+            self.assertEqual(json.loads(job["script"])["lines"][0][1],f"Signal {n} received.")
+            self.assertEqual(job["scheduled_at"],jobs[0]["scheduled_at"]+(n-1)*86400)
+            self.assertEqual(datetime.fromtimestamp(job["scheduled_at"],server.IST).strftime("%H:%M"),"16:00")
+            self.assertEqual(job["duration"],25 if n==1 else 30)
+            self.assertEqual(job["status"],"queued")
+            self.assertIsNone(job["decision"])
+            self.assertIsNone(job["message"])
+        self.assertIn("no longer",server.decide_timed(jobs[0]["id"],"approve",601))
+        self.graph.assert_not_called()
+
+    def test_txt_utf8_edit_cancel_and_owner_only(self):
+        data=("\ufeff"+self.batch_source().replace("\n","\r\n")).encode()
+        doc=dict(file_name="scripts.TXT",file_id="remote",file_size=len(data))
+        response=self.http.get.return_value.__enter__.return_value
+        response.iter_content.return_value=[data[:32],data[32:]]
+        server.webhook(dict(update_id=400,message={"from":{"id":456},"chat":{"id":123},"document":doc}))
+        self.http.get.assert_not_called()
+        draft=self.import_draft(102,document=doc)
+        self.assertEqual(len(json.loads(draft["preview"])["entries"]),30)
+        self.assertIn("Edit the TXT",self.batch_action(102,"edit"))
+        self.assertEqual(delivery.telegram.call_args.args[0],"sendDocument")
+        self.assertIn("no longer",self.batch_action(102,"approve"))
+        self.import_draft(103,self.batch_source(2))
+        self.assertIn("cancelled",self.batch_action(103,"cancel"))
+        self.assertIn("no longer",self.batch_action(103,"approve"))
+        self.assertFalse(server.lookup("script-bulk-103-1"))
+        with self.assertRaises(ValueError):
+            bulk.download(dict(doc,file_size=bulk.MAX_BYTES+1))
+
+    def test_invalid_commands_continue_to_end_and_cannot_reserve(self):
+        rows=bulk.split(self.batch_source())
+        rows[2]=rows[2].replace("3/30","1/30")
+        rows[3]=rows[3].replace(rows[3].split("|")[1],rows[0].split("|")[1])
+        rows[4]=rows[4].replace("comic","invisible")
+        rows[5]=rows[5].replace("16:00","25:09")
+        rows[6]=rows[6].replace("comic","5s")
+        rows[7]=rows[7].splitlines()[0]
+        draft=json.loads(self.import_draft(105,"\n".join(rows))["preview"])
+        text=bulk.summary(draft)
+        self.assertIn("Valid: 24 · Failed: 6",text)
+        self.assertIn("❌ 5/30",text)
+        self.assertIn("30/30 · ",text)
+        self.assertIn("Duplicate episode",text)
+        self.assertIn("Duplicate IST",text)
+        self.assertIn("invalid",self.batch_action(105,"approve"))
+        self.assertFalse(server.lookup("script-bulk-105-1"))
+        with self.assertRaises(ValueError):
+            bulk.split(self.batch_source(31))
+
+    def test_competing_batch_and_late_slot_conflicts_are_atomic(self):
+        with patch.object(server,"dispatch"):
+            self.import_draft(110,self.batch_source(3))
+            self.import_draft(111,self.batch_source(3))
+            self.assertIn("Queued 3",self.batch_action(111,"approve"))
+            self.assertIn("reserved",self.batch_action(110,"approve"))
+            self.assertFalse(server.lookup("script-bulk-110-1"))
+            draft=self.import_draft(112,self.batch_source(3).replace("16:00","18:00"))
+            self.assertIn("already submitted",draft["preview"])
+            other=self.batch_source(3).replace("/30","/10").replace("16:00","17:05")
+            self.import_draft(113,other)
+            params=server.scripted.parse(bulk.split(other)[-1],datetime.now(server.IST))
+            server.enqueue("script-199",params)
+            self.assertIn("3/10",self.batch_action(113,"approve"))
+            self.assertFalse(server.lookup("script-bulk-113-1"))
+        self.graph.assert_not_called()
+
+    def test_ensemble_aliases_directions_and_missing_art(self):
+        text="""/script 7/30 | tomorrow 4 PM | The crossing | cinema | 30s
+[CAST]
+Tony Stark: pilot
+Dr. Doom: rival
+Peter Parker: visitor
+[SCENE]
+[00:00-00:04] Avengers headquarters. Wide. Tony left, Doom center, Peter right.
+[00:04] Camera: close-up
+Action: lightning
+[DIALOGUE]
+Narrator: The gate is open.
+Tony (to Doom): Can you hear me?
+Victor von Doom: [nods] Yes, Tony.
+Spider-Man: What about me?"""
+        params=server.scripted.parse(text,datetime.now(server.IST))
+        item=json.loads(params["script"])
+        self.assertEqual(list(item["cast"]),["Iron Man","Doctor Doom","Spider-Man"])
+        self.assertEqual(item["addresses"][1],"Doctor Doom")
+        self.assertEqual([r[1] for r in item["lines"]],["The gate is open.","Can you hear me?","Yes, Tony.","What about me?"])
+        self.assertTrue(item["fan"])
+        self.assertEqual(item["directions"][1]["at"],4)
+        self.assertEqual(item["place"],"hq")
+        with self.assertRaisesRegex(ValueError,"Artwork needed"):
+            ensemble.assets(item,server.STATE)
+        self.assertEqual(ensemble.asset_file(server.STATE,"Tony"),ensemble.asset_file(server.STATE,"Iron Man"))
+        self.assertEqual(ensemble.names("Thor, Loki, Captain America, Scarlet Witch, Doctor Strange, Wolverine, Deadpool and Thanos"),
+                        ["Thor","Loki","Captain America","Scarlet Witch","Doctor Strange","Wolverine","Deadpool","Thanos"])
+
+    def test_marvel_pause_survives_restart_and_resume_only_allows_new_submissions(self):
+        def command(text):
+            server.webhook(dict(update_id=200,message={"from":{"id":123},"chat":{"id":123},"text":text}))
+        with patch.object(server,"dispatch"):
+            source=self.batch_source(2).replace("Signal 1 |","Loki returns |")
+            params=server.scripted.parse(bulk.split(source)[0],datetime.now(server.IST))
+            with self.assertRaisesRegex(ValueError,"paused"):
+                server.enqueue("script-199",params)
+            command("/marvel resume")
+            server.enqueue("script-199",params)
+            server.write("script-199",status="needs_art")
+            server.enqueue("script-198",server.scripted.parse(bulk.split(source)[1],datetime.now(server.IST)))
+            command("/marvel pause")
+            server.recover()
+            server.resume_cast()
+            self.assertEqual(server.lookup("script-199")["status"],"paused")
+            self.assertEqual(server.lookup("script-198")["status"],"queued")
+            self.import_draft(201,source.replace("2/30","3/30").replace("16:00","16:15"))
+            self.assertIn("paused",self.batch_action(201,"approve"))
+            self.assertFalse(server.lookup("script-bulk-201-3"))
+            command("/marvel resume")
+            self.assertIn("Queued 2",self.batch_action(201,"approve"))
+            self.assertEqual(server.lookup("script-199")["status"],"paused")
+            self.assertIsNone(server.lookup("script-bulk-201-1")["decision"])
+        self.graph.assert_not_called()
+
+    def test_art_search_ranks_relevant_cutouts_and_reuses_the_winner(self):
+        import cast_search
+        from PIL import Image
+        item=ensemble.parse("The blue wizard Elwin walked five miles.","A return")
+        self.assertEqual(item["cast"],{"Elwin":"blue wizard"})
+        self.assertFalse(ensemble.marvel("A vision of the thing I saw five miles away."))
+        base=dict(source="rawpixel",license="cc0",mature=False,title="Wizard png sticker")
+        candidates=[dict(base,id="other",url="other",title="Knight illustration"),
+                    dict(base,id="small",url="small",title="Blue wizard png sticker"),
+                    dict(base,id="bad",url="bad",license="by-nc"),
+                    dict(base,id="plain",url="plain"),
+                    dict(base,id="best",url="best",title="Blue wizard illustration")]
+        def fetch(url):
+            if url=="small":
+                raise ValueError("too small")
+            return 5,Image.new("RGBA",(500,900))
+        with patch.object(cast_search.requests,"get") as request,patch.object(cast_search,"fetch",side_effect=fetch) as download:
+            request.return_value.json.return_value={"results":candidates}
+            cache=server.STATE/"cache"
+            sources=cast_search.select(item,{},server.STATE,cache)
+            self.assertEqual(sources["Elwin"]["id"],"best")
+            self.assertEqual(request.call_args.kwargs["params"]["q"],"wizard")
+            self.assertEqual({call.args[0] for call in download.call_args_list},{"small","best","plain"})
+            self.assertEqual(cast_search.select(item,{},server.STATE,cache),sources)
+            self.assertFalse(cast_search.select({"cast":{"Tony":"wizard"}},{},server.STATE,cache))
+            request.assert_called_once()
+
+    def test_private_overflow_only_removes_verified_copies(self):
+        import review_storage
+        key="script-bulk-800-1"
+        file=server.STATE/(key+".mp4")
+        file.write_bytes(self.video.read_bytes())
+        with server.database() as db:
+            db.execute("""INSERT INTO jobs(id,status,message,scheduled_at,digest) VALUES
+                          (?,'offered',300,unixepoch()+86400,?)""",(key,server.lookup("one")["digest"]))
+        with patch.object(review_storage,"request") as req,patch.object(review_storage.shutil,"disk_usage") as disk:
+            disk.return_value.free=40_000_000
+            req.return_value.json.return_value={"public":False}
+            remote=req.return_value.__enter__.return_value
+            remote.iter_content.return_value=[b"wrong bytes"]
+            with self.assertRaisesRegex(ValueError,"mismatch"):
+                review_storage.reserve(server.STATE,server.database)
+            self.assertTrue(file.is_file())
+            self.assertFalse(server.lookup(key)["archived"])
+            remote.iter_content.return_value=[file.read_bytes()]
+            review_storage.reserve(server.STATE,server.database)
+            self.assertFalse(file.exists())
+            self.assertTrue(server.lookup(key)["archived"])
+            with review_storage.master(server.lookup(key),server.STATE) as recovered:
+                self.assertEqual(recovered.read_bytes(),self.video.read_bytes())
+            self.assertFalse(recovered.exists())
+            remote.iter_content.return_value=[b"tampered"]
+            with self.assertRaisesRegex(ValueError,"changed"):
+                with review_storage.master(server.lookup(key),server.STATE):
+                    self.fail("Unverified remote file returned")
+        self.graph.assert_not_called()
 
     def script_offer(self):
         message = dict(text="/script 1/3 | tomorrow 00:07 | Server crash\nMy server crashed!\nBot: Again?",

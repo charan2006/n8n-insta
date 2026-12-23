@@ -29,6 +29,9 @@ import ig_week
 import stories
 import inside
 import creator_hour
+import review_storage
+import ensemble
+import bulk
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -66,6 +69,25 @@ def qc(folder, job=None):
     subtitles=(folder / "captions.srt").read_text()
     custom = bool(job and job.get("script"))
     motion=meta["animation_engine"]=="StoryMotion"
+    if meta["animation_engine"]=="Ensemble":
+        item=meta["script"]
+        original=ensemble.upgrade(json.loads(job["script"]))
+        seconds=original.get("duration",30)
+        shots=meta["shots"]
+        profiles=meta["voices"]
+        if (meta["part"]!=job["part"] or item["edit"]!=job["edit"]
+                or any(item[k]!=v for k,v in original.items() if k!="lines")
+                or [r[:2] for r in item["lines"]]!=[r[:2] for r in original["lines"]]
+                or any(r[2] and r[2]!=a[2] for r,a in zip(original["lines"],item["lines"]))
+                or [c.splitlines()[-1] for c in subtitles.strip().split("\n\n")]!=[r[2] for r in item["lines"]]
+                or any(r[0] not in profiles for r in item["lines"])
+                or len({(p["voice"],p["pitch"],p["rate"]) for p in profiles.values()})!=len(profiles)
+                or meta["duration"]!=seconds or shots[0]["start"]!=0 or shots[-1]["end"]!=seconds
+                or any(not 1.999<=s["end"]-s["start"]<=4.001 for s in shots)
+                or any(s["end"]!=n["start"] for s,n in zip(shots,shots[1:]))
+                or item["fan"] and "Fan theory" not in meta["description"]):
+            raise ValueError("Ensemble script, audio or shot mismatch")
+        return inspect_video(video,meta["description"],True,duration_range=(seconds,seconds+.001))
     if meta["animation_engine"]=="CreatorHour":
         item=creator_hour.validate(meta["script"])
         number=meta["number"]
@@ -144,6 +166,11 @@ def inspect_video(video,text,series, *, duration_range=(15,20.08)):
 
 def render(job):
     key = job["id"]
+    if job.get("script"):
+        item=ensemble.upgrade(json.loads(job["script"]))
+        job["script"]=json.dumps(item,ensure_ascii=False)
+        job["art"]=ensemble.assets(item,STATE)
+        job["cast_cache"]=str((STATE/"cast-cache").resolve())
     if key.startswith(creator_hour.PREFIX):
         with database() as db:
             job["avoid"]=[row[0] for row in db.execute("""SELECT topic FROM jobs
@@ -178,6 +205,14 @@ def render(job):
             proc.stdin.close()
             timer = threading.Timer(2700, proc.kill)
             timer.start()
+            stop=threading.Event()
+            if ensemble.marvel_job(job):
+                def watch_pause():
+                    while not stop.wait(1):
+                        if lookup(key).get("status")=="paused":
+                            proc.terminate()
+                            return
+                threading.Thread(target=watch_pause,daemon=True).start()
             try:
                 for line in proc.stdout:
                     if line.strip()=="planned" and job.get("part"):
@@ -193,6 +228,7 @@ def render(job):
                 if proc.wait():
                     raise RuntimeError("Render failed")
             finally:
+                stop.set()
                 timer.cancel()
         folder = Path(tmp)
         result = qc(folder, job)
@@ -246,7 +282,8 @@ def process(key):
                     raise ValueError("Outside approved day")
             else:
                 write(key, stage="instagram")
-            delivery.publish(job, STATE / f"{key}.mp4", write)
+            with review_storage.master(job,STATE) as video:
+                delivery.publish(job, video, write)
             return
         timed = key.startswith("script-")
         if timed and time.time()>=job["scheduled_at"]:
@@ -254,8 +291,22 @@ def process(key):
             delivery.notify("Missed the slot before rendering. Send a later time: "+job["topic"])
             return
         if job["status"] != "tested":
-            render(job)
+            with database() as db:
+                if bulk.paused(db) and ensemble.marvel_job(job):
+                    db.execute("UPDATE jobs SET status='paused',stage='marvel' WHERE id=?",(key,))
+                    return
+            review_storage.reserve(STATE,database)
+            try:
+                render(job)
+            except ValueError as exc:
+                if not str(exc).startswith("Artwork needed:"):
+                    raise
+                write(key,status="needs_art",stage="casting")
+                delivery.notify(job["topic"]+"\n"+str(exc).split(", then resend")[0]+".")
+                return
         if LIVE and not key.startswith("sample-"):
+            if lookup(key)["status"]=="paused":
+                return
             if timed:
                 if time.time()>=job["scheduled_at"]:
                     write(key,status="expired")
@@ -263,15 +314,19 @@ def process(key):
                     return
                 write(key, stage="schedule")
                 delivery.reserve_wake(job["scheduled_at"])
-            write(key, stage="preview")
+            with database() as db:
+                if not db.execute("UPDATE jobs SET stage='preview' WHERE id=? AND status!='paused'",(key,)).rowcount:
+                    return
             msg = delivery.preview(lookup(key), STATE / f"{key}.mp4")
             write(key, status="offered" if key.startswith(("evening-","script-")) else "waiting",
                   message=msg["message_id"], deadline=job["scheduled_at"] if timed else msg["date"] + 5400)
         else:
             write(key, status="tested")
     except Exception as exc:
-        print("job error", key, type(exc).__name__)
         status = lookup(key)["status"]
+        if status=="paused":
+            return
+        print("job error", key, type(exc).__name__)
         if status == "publishing":
             write(key, status="uncertain")
             delivery.notify("Check Instagram before retrying. Publish result unknown: " + key)
@@ -283,7 +338,7 @@ def process(key):
                 delivery.notify("Reel failed at " + (lookup(key)["stage"] or "start") + ": " + key)
     finally:
         try:
-            if lookup(key)["status"] in ("posted", "failed", "rejected", "expired"):
+            if lookup(key)["status"] in ("posted", "failed", "rejected", "expired","paused"):
                 (STATE / f"{key}.mp4").unlink(missing_ok=True)
         finally:
             LOCK.release()
@@ -298,14 +353,19 @@ def dispatch():
     try:
         expire()
         with database() as db:
+            db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM jobs WHERE status IN ('approved','publishing')").fetchone():
                 return
+            # Reserve the full series immediately but render only the next 72 hours.
+            # Approved releases always preempt the next unstarted render.
             job = db.execute("""SELECT id,part,status FROM jobs WHERE status IN ('queued','ready')
+                                AND (id NOT LIKE 'script-bulk-%' OR scheduled_at<=unixepoch()+259200)
                                 AND (id LIKE 'script-%' OR id LIKE 'draft-%' OR
                                  (status='ready' AND (id LIKE 'early-%' OR id LIKE 'evening-%'
                                   OR id LIKE 'burst-%' OR id LIKE 'chintu-%'))
                                  OR NOT EXISTS(SELECT 1 FROM jobs WHERE status='waiting'))
-                                ORDER BY status='ready' DESC,created,rowid LIMIT 1""").fetchone()
+                                ORDER BY status='ready' DESC,id LIKE 'script-bulk-%',
+                                CASE WHEN id LIKE 'script-bulk-%' THEN scheduled_at ELSE created END,rowid LIMIT 1""").fetchone()
             if not job:
                 return
             key = job["id"]
@@ -341,6 +401,10 @@ def enqueue(key, data):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM jobs WHERE id=?", (key,)).fetchone():
             return 200, {"id": key, "duplicate": True}
+        if key.startswith("script-") and data.get("script") and data.get("scheduled_at"):
+            bulk.validate_slot(db,data,datetime.now(IST))
+        if bulk.paused(db) and ensemble.marvel_job(dict(id=key,topic=topic,script=data.get("script"))):
+            raise ValueError("Marvel rendering is paused. Use /marvel resume when ready to import a new batch.")
         if not LIVE:
             if LOCK.locked():
                 return 409, {"error": "busy"}
@@ -641,6 +705,7 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
         existing=lookup(key)
         if existing:
             return 200,{"id":key,"duplicate":True,"status":existing["status"]}
+        review_storage.reserve(STATE,database)
         with tempfile.TemporaryDirectory() as td:
             src=Path(td)/"master.mp4"
             with src.open("wb") as dst:
@@ -669,8 +734,8 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
                 result=inspect_video(src,caption,True)
                 if abs(float(result["seconds"])-20.0)>.25:
                     raise ValueError("Expected 20 seconds")
-            shutil.copyfile(src,video)
             stored=True
+            shutil.copyfile(src,video)
         deadline=scheduled
         if scheduled is None:
             midnight = now.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1)
@@ -763,6 +828,10 @@ def hourly(now=None):
     """Give any due timed releases priority before starting new work."""
     now = now or datetime.now(IST)
     timed_release("script-%")
+    try:
+        review_storage.cleanup(database)
+    except delivery.requests.RequestException:
+        print("Private storage cleanup deferred")
     _,studio=inside_daily(now)
     _,story=story_daily(now)
     return 200,{"story":story,"inside":studio,"creator_hour":creator_queue(now)}
@@ -772,6 +841,11 @@ def creator_queue(now):
     """Fill upcoming :30 slots, including midnight, without renewing a reviewed video."""
     queued=[]
     for slot in creator_hour.slots(now):
+        with database() as db:
+            if db.execute("""SELECT 1 FROM jobs WHERE (id LIKE 'script-master-%' OR script IS NOT NULL)
+                           AND scheduled_at=? AND status NOT IN ('withdrawn','rejected','expired','failed','paused')""",
+                          (int(slot.timestamp()),)).fetchone():
+                continue
         number=creator_hour.index(slot)
         key=creator_hour.identity(slot)
         title=(creator_hour.write(number)["title"] if number<len(creator_hour.LAUNCH)+len(creator_hour.LESSONS)
@@ -965,6 +1039,15 @@ def decide(query):
     if str(query["from"]["id"]) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return "Unauthorized"
     action, _, key = query.get("data", "").partition(":")
+    if action=="batch":
+        batch,_,choice=key.partition(":")
+        with database() as db:
+            result,payload=bulk.confirm(db,batch,msg.get("message_id"),choice,datetime.now(IST))
+        if payload is not None:
+            if choice=="approve":
+                dispatch()
+            bulk.IMPORTS.submit(bulk.followup,choice,payload)
+        return result
     if key.startswith(("chintu-","script-")):
         return decide_timed(key,action,msg.get("message_id"))
     if action in ("burstall","burstskip"):
@@ -1007,13 +1090,66 @@ def decide(query):
             dispatch()
 
 
+ACTOR_HELP = ("Send a transparent, full-body PNG as a Telegram file with the caption /actor NAME. "
+              "Use a single upright portrait or a horizontal row of four matching poses: listening, "
+              "small mouth, open mouth, reaction. Face right. Limit 3 MB and 3.2 megapixels. "
+              "Waiting scripts resume when all artwork is present. Each new preview needs approval.")
+
+
+def save_actor(name,document):
+    """Store only private-chat uploads, using a derived filename, never a submitted path."""
+    import io
+    from ensemble_cast import sprite_sheet
+    if (not re.fullmatch(r"[\w\u0900-\u097f .’'-]{1,46}",name) or not name.strip(" .")
+            or document.get("mime_type")!="image/png" or not 0<document.get("file_size",0)<=3_000_000):
+        raise ValueError(ACTOR_HELP)
+    name=ensemble.canonical(name)
+    remote=delivery.telegram("getFile",file_id=document["file_id"])
+    url="https://api.telegram.org/file/bot"+os.environ["TELEGRAM_BOT_TOKEN"]+"/"+remote["file_path"]
+    with delivery.requests.get(url,stream=True,timeout=25) as response:
+        response.raise_for_status()
+        buf=io.BytesIO()
+        for part in response.iter_content(65536):
+            buf.write(part)
+            if buf.tell()>3_000_000:
+                raise ValueError(ACTOR_HELP)
+    buf.seek(0)
+    frames=sprite_sheet(buf)
+    dest=ensemble.asset_file(STATE,name)
+    with tempfile.NamedTemporaryFile(dir=STATE,delete=False) as out:
+        out.write(buf.getvalue())
+    os.replace(out.name,dest)
+    return name,len(frames)
+
+
+def resume_cast():
+    with database() as db:
+        rows=db.execute("""SELECT id,script,topic FROM jobs WHERE status='needs_art' AND message IS NULL
+                           AND decision IS NULL AND scheduled_at>unixepoch() AND script IS NOT NULL""").fetchall()
+        for row in rows:
+            if bulk.paused(db) and ensemble.marvel_job(row):
+                continue
+            try:
+                item=ensemble.upgrade(json.loads(row["script"]))
+                ensemble.assets(item,STATE)
+            except ValueError:
+                continue
+            db.execute("""UPDATE jobs SET status='queued',stage='casting' WHERE id=? AND status='needs_art'
+                          AND message IS NULL AND decision IS NULL""",(row["id"],))
+    dispatch()
+
+
 def webhook(data):
     if "callback_query" in data:
         query = data["callback_query"]
         result = decide(query)
         try:
             delivery.telegram("answerCallbackQuery", callback_query_id=query["id"], text=result)
-            if result.startswith("Part "):
+            if query.get("data","").startswith("batch:") and result.startswith(("Queued ","Batch cancelled","Draft closed")):
+                msg=query["message"]
+                delivery.telegram("editMessageText",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
+                                  text=result,reply_markup=json.dumps({"inline_keyboard":[]}))
+            elif result.startswith("Part "):
                 msg = query["message"]
                 delivery.telegram("editMessageText",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
                                   text=msg["text"].split("\n\nApprove by ")[0]+"\n\n"+result)
@@ -1038,8 +1174,33 @@ def webhook(data):
     owner = os.environ["TELEGRAM_CHAT_ID"]
     if str(msg.get("from", {}).get("id")) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return
-    text = msg.get("text", "").strip()
-    if text in ("/style","/styles","/story"):
+    text = msg.get("text", "").strip().lstrip("\ufeff")
+    if msg.get("caption","").startswith("/actor "):
+        try:
+            name,count=save_actor(msg["caption"][7:].strip(),msg.get("document",{}))
+        except (ValueError,KeyError,OSError,delivery.requests.RequestException):
+            delivery.notify(ACTOR_HELP)
+            return
+        delivery.notify(f"Saved {name} · {count} pose(s). Checking waiting scripts.")
+        resume_cast()
+    elif text.startswith("/actor"):
+        delivery.notify(ACTOR_HELP)
+    elif "document" in msg:
+        bulk.submit(database,STATE,data["update_id"],document=msg["document"])
+    elif text in ("/help","/start"):
+        delivery.notify(bulk.help_text(datetime.now(IST)))
+    elif text in ("/marvel","/marvel pause","/marvel resume"):
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if text!="/marvel":
+                db.execute("UPDATE render_settings SET paused=? WHERE name='marvel'",(int(text.endswith("pause")),))
+            bulk.hold(db)
+            held=bulk.paused(db)
+        delivery.notify("Marvel rendering paused. Use /marvel resume before approving a new batch."
+                        if held else "New Marvel submissions enabled. Previous paused jobs stay on hold. Send your new batch for review.")
+    elif bulk.START.match(text) and bulk.START.search(text,1):
+        bulk.submit(database,STATE,data["update_id"],source=text)
+    elif text in ("/style","/styles","/story"):
         delivery.notify(stories.HELP)
     elif text.startswith("/style "):
         edit=text[7:].strip().lower()
@@ -1064,7 +1225,11 @@ def webhook(data):
         if not 1<=len(idea)<=600:
             delivery.notify("Use /draft and a short idea, e.g. /draft A missing kite brings two neighbours together.")
             return
-        code, _ = enqueue(f"draft-{int(data['update_id'])}",{"topic":idea})
+        try:
+            code, _ = enqueue(f"draft-{int(data['update_id'])}",{"topic":idea})
+        except ValueError as exc:
+            delivery.notify(str(exc))
+            return
         if code==202:
             delivery.notify("Writing your script and scoring three hooks. This is a draft only.")
     elif text == "/status":
@@ -1127,8 +1292,8 @@ def webhook(data):
         try:
             key = ("tale-" if narrative else "manual-")+str(int(data["update_id"]))
             code, _ = enqueue(key, params)
-        except ValueError:
-            delivery.notify(stories.HELP)
+        except ValueError as exc:
+            delivery.notify(str(exc)+"\n\n"+stories.HELP)
             return
         if code == 202:
             delivery.notify(f"Queued · {lookup(key)['edit']} edit. A private video preview will follow.")
@@ -1195,7 +1360,7 @@ class Handler(BaseHTTPRequestHandler):
                                              self.headers["Digest-Sha256"],self.rfile,size,**options))
                 except Exception as exc:
                     return self.reply(502,{"error":type(exc).__name__})
-            if not 0 <= size <= 16384:
+            if not 0 <= size <= (65536 if self.path=="/telegram" else 16384):
                 return self.reply(413, {})
             data = json.loads(self.rfile.read(size) or b"{}")
             if self.path == "/check-cron":
@@ -1253,8 +1418,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/status":
                 peak = Path("/sys/fs/cgroup/memory.peak")
                 maximum = Path("/sys/fs/cgroup/memory.max")
+                with database() as db:
+                    held=bulk.paused(db)
                 return self.reply(200, {"live": LIVE, "job": lookup(data["id"]), "next": series_slot(),
+                                        "marvel_paused":held,
                                         "evening":evening_slot(),"busy": LOCK.locked(),
+                                        "free":shutil.disk_usage(STATE).free,
                                         "peak": int(peak.read_text()) if peak.exists() else None,
                                         "limit": maximum.read_text().strip() if maximum.exists() else None})
             if self.path == "/test" and not LIVE:
@@ -1276,17 +1445,37 @@ def recover():
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
         db.execute("CREATE TABLE IF NOT EXISTS next_edit(id INTEGER PRIMARY KEY,edit TEXT)")
+        if "archived" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN archived INTEGER DEFAULT 0")
+        if LIVE:
+            for row in db.execute("""SELECT id FROM jobs WHERE archived=0 AND id LIKE 'script-%'
+                                     AND status IN ('scheduled','offered','ready','approved') AND digest IS NOT NULL""").fetchall():
+                if not (STATE/(row["id"]+".mp4")).exists():
+                    db.execute("UPDATE jobs SET archived=1 WHERE id=?",(row["id"],))
         if "script" not in columns:
             db.execute("ALTER TABLE jobs ADD COLUMN script TEXT")
         if "edit" not in columns:
             db.execute("ALTER TABLE jobs ADD COLUMN edit TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS series(number INTEGER PRIMARY KEY, script TEXT NOT NULL)")
         advance.setup(db)
+        bulk.setup(db)
+        pending_imports=db.execute("SELECT id FROM script_batches WHERE status='reading'").fetchall()
+        db.execute("UPDATE script_batches SET status='failed' WHERE status='sending'")
         interrupted = db.execute("UPDATE jobs SET status='interrupted' WHERE status='rendering' RETURNING id").fetchall()
+        if LIVE:
+            db.execute("""UPDATE jobs SET status='queued' WHERE status='interrupted'
+                          AND id LIKE 'script-%' AND scheduled_at>unixepoch()+900 AND message IS NULL
+                          AND decision IS NULL AND container IS NULL AND media IS NULL
+                          AND COALESCE(stage,'') NOT IN ('preview','instagram')""")
+            bulk.hold(db)
         uncertain = db.execute("UPDATE jobs SET status='uncertain' WHERE status='publishing' RETURNING id").fetchall()
         approved = db.execute("SELECT id FROM jobs WHERE status='approved'").fetchone()
     if LIVE:
+        for row in pending_imports:
+            bulk.IMPORTS.submit(bulk.preview,database,STATE,row["id"])
         for row in interrupted + uncertain:
+            if lookup(row["id"])["status"] in ("queued","paused"):
+                continue
             delivery.notify("Interrupted Reel. Check the latest Instagram post before retrying: " + row["id"])
         expire()
         if approved:
@@ -1305,6 +1494,8 @@ def main():
                      "WEBHOOK_TOKEN", "CRON_TOKEN"):
             if not os.environ.get(name):
                 raise RuntimeError("Missing " + name)
+    if LIVE:
+        review_storage.clean_incomplete(STATE,database)
     recover()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 8080))), Handler).serve_forever()
 

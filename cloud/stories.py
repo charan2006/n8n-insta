@@ -125,20 +125,9 @@ def choose_edit(db,key,requested=None):
 
 
 def from_script(job,item):
-    """Keep the exact spoken lines. Speaker labels select voices, not a fixed cast."""
-    seed=identity(job["id"])
-    rng=random.Random(seed)
-    roles=rng.sample(ROLES,2)
-    place={"cinema":"street","comic":"track","snow":"snow","masala":"wedding",
-           "neon":"rain","paper":"roof","retro":"bus"}[job["edit"]]
-    shots=[]
-    for idx,(speaker,hi,en) in enumerate(item["lines"]):
-        mood="shock" if "?" in en else "happy" if "!" in en else rng.choice(("calm","happy","sad"))
-        actor="a" if speaker in ("chintu","narrator") else "b"
-        obj=next((p for p in PROPS if p in en.lower().strip(".!?").split()),"none")
-        shots.append([hi,en,place,actor,mood,obj,rng.choice(("wave","point","stand"))])
-    return dict(item,shots=shots,roles=roles,seed=seed,edit=job["edit"],dialogue=True,
-                ask="Share this with a friend",caption=job["topic"]+"\n\n#StoryTime #AnimatedReels #ReelsIndia")
+    """A directed script carries the same identity through TTS, staging and QC."""
+    import ensemble
+    return ensemble.prepare(job,item)
 
 
 def daily_style(day):

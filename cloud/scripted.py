@@ -3,15 +3,30 @@ import json
 import re
 from datetime import datetime, timedelta
 import stories
+import ensemble
 
 
-HELP = """Send one part per message. Times are IST.
+HELP = """Send a single script, paste up to 30 commands, or attach a UTF-8 .txt file. Times are IST.
 /script 2/7 | tomorrow 5:15 PM | Deadline Panic | comic
 Chintu: Did you finish my assignment?
 Bot: Yes. I also submitted my name.
 
 Use a part number like 2 or 2/7. Enter today, tomorrow or YYYY-MM-DD and a time (17:15 or 5:15 PM). Allow time to render and approve before the slot.
-The last field is optional; see /styles. Use an English title and up to 90 spoken words in English or Hindi. Speaker labels select voices. Append | English translation to set the subtitle yourself."""
+Style and duration are optional; see /styles. Default 30s, range 15s–60s. English title, up to 90 spoken words (55–70 recommended for 30s). Append | English translation to set subtitles.
+
+/script 1/7 | tomorrow 16:00 | The Rift | cinema
+[CAST]
+Nova: cyan pilot, goggles
+Vale: violet mage, cape
+[SCENE]
+[00:00] lab, wide, Nova left, Vale right
+[00:06] portal, over-the-shoulder, lightning
+[DIALOGUE]
+Nova (to Vale): Do you see that?
+Vale: It's moving!
+Narrator: They had ten seconds.
+
+Use /actor for custom art. Only labelled dialogue is spoken in directed scenes."""
 
 
 def slot(text, now):
@@ -42,40 +57,32 @@ def english(text):
 
 def parse(text, now):
     header, _, body = text.partition("\n")
+    if not re.match(r"^/script\s",header):
+        raise ValueError("Start the header with /script followed by the episode number.")
     fields = [s.strip() for s in header[len("/script"):].split("|")]
-    edit = fields.pop().lower() if len(fields)==4 else None
-    if edit is not None and edit not in stories.STYLES:
-        raise ValueError("Unknown editing style. See /styles.")
-    if len(fields)!=3 or not body.strip():
+    if not 3<=len(fields)<=5 or not body.strip():
         raise ValueError("Include a part, time, title and script.")
-    part, when, title = fields
+    part, when, title, *options = fields
+    edit=duration=None
+    for option in options:
+        value=option.lower()
+        if re.fullmatch(r"\d{1,3}\s*s",value):
+            if duration is not None or not 15<=int(value[:-1])<=60:
+                raise ValueError("Use one duration from 15s to 60s.")
+            duration=int(value[:-1])
+        elif value in stories.STYLES and edit is None:
+            edit=value
+        else:
+            raise ValueError("Use one editing style from /styles and optionally 30s.")
+    duration=duration or 30
     if not re.fullmatch(r"[1-9]\d{0,2}(/[1-9]\d{0,2})?",part) or int(part.split("/")[0])>int(part.split("/")[-1]):
         raise ValueError("Invalid part number.")
     if not english(title) or len(title)>55:
         raise ValueError("Use an English title up to 55 characters.")
-    lines = []
-    for row in body.splitlines():
-        if not row.strip():
-            continue
-        spoken, sep, sub = row.strip().partition("|")
-        speaker = re.match(r"(chintu|bot|teacher|narrator)\s*:\s*", spoken, re.I)
-        role = speaker[1].lower() if speaker else "chintu"
-        spoken = spoken[speaker.end() if speaker else 0:].strip()
-        if not re.search(r"[a-zA-Z0-9\u0900-\u097f]",spoken) or any(len(w)>38 for w in spoken.split()):
-            raise ValueError("Use spoken words, without long links.")
-        if sep and (not english(sub) or len(sub)>85 or len(spoken)>90):
-            raise ValueError("Keep subtitled lines short and subtitles in English.")
-        # Split long narration at word boundaries, never paraphrase.
-        while len(spoken)>80 and not sep:
-            end = spoken.rfind(" ",0,81)
-            lines.append([role,spoken[:end],None])
-            spoken = spoken[end:].strip()
-        lines.append([role,spoken,sub.strip() if sep else None])
-    if len(lines)>14 or sum(len(line.split()) for _,line,_ in lines)>90:
-        raise ValueError("Split this into shorter parts (90 words, 14 short lines each).")
+    screenplay=ensemble.parse(body,title,duration)
     return dict(topic=f"Part {part} · {title}", part=int(part.split("/")[0]),edit=edit,
-                scheduled_at=slot(when,now), duration=25,
-                script=json.dumps(dict(part=part,title=title,lines=lines),ensure_ascii=False))
+                scheduled_at=slot(when,now), duration=duration,
+                script=json.dumps(dict(part=part,title=title,duration=duration,**screenplay),ensure_ascii=False))
 
 
 def captions(item, settings):
