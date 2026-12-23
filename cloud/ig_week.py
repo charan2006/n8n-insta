@@ -90,6 +90,8 @@ def calendar(db, now):
 
 def summary(rows):
     lines = ["@techwithus2025 · 7 days · IST","Scheduled = approved. Review = needs your approval. Future topics may change."]
+    if any(row["title"].startswith("Creator Hour · ") for row in rows):
+        lines.append("Creator Hour runs at :30 every hour. New slots appear as the videos are prepared.")
     last = None
     for row in rows:
         when = datetime.fromtimestamp(row["when"],IST)

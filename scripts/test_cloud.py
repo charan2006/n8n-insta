@@ -697,7 +697,8 @@ class ApprovalTest(unittest.TestCase):
     def test_story_daily_snapshot_retry_and_unanswered_expiry(self):
         day=datetime(2027,1,1,11,45,tzinfo=server.IST)
         stamp=int(day.replace(hour=15,minute=0).timestamp())
-        with patch.object(server,"dispatch"),patch.object(server,"inside_daily",return_value=(200,{})):
+        with patch.object(server,"dispatch"),patch.object(server,"inside_daily",return_value=(200,{})), \
+             patch.object(server,"creator_queue",return_value=[]):
             for hour in (8,10,15,23):
                 self.assertTrue(server.hourly(day.replace(hour=hour))[1]["story"]["outside_window"])
             info=server.hourly(day)[1]["story"]
@@ -716,6 +717,66 @@ class ApprovalTest(unittest.TestCase):
             server.timed_release("script-%")
             self.assertEqual(server.lookup(key)["status"],"expired")
         self.graph.assert_not_called()
+
+    def test_creator_hour_rollover_retries_and_terminal_decisions(self):
+        import creator_hour as show
+        now=show.START.replace(hour=21,minute=45)
+        with patch.object(server,"dispatch"):
+            keys=server.creator_queue(now)
+            self.assertEqual(len(keys),11)
+            self.assertEqual(keys[0],"script-hour-20261223-2230")
+            self.assertEqual(keys[-1],"script-hour-20261224-0830")
+            self.assertEqual(server.creator_queue(now),[])
+            self.assertEqual(server.series_slot()["part"],1)
+            self.assertEqual(server.evening_slot(now)["part"],1)
+            slots=[server.lookup(key)["scheduled_at"] for key in keys]
+            self.assertTrue(all(b-a==3600 for a,b in zip(slots,slots[1:])))
+            server.write(keys[0],status="failed",stage="voice")
+            server.write(keys[1],status="failed",stage="preview")
+            server.write(keys[2],status="rejected",decision="reject",message=83)
+            server.write(keys[3],status="expired",message=84)
+            self.assertEqual(server.creator_queue(now),[keys[0]])
+            self.assertEqual(server.lookup(keys[2])["status"],"rejected")
+            self.assertEqual(server.lookup(keys[3])["status"],"expired")
+        self.graph.assert_not_called()
+
+    def test_creator_hour_original_review_and_wakes(self):
+        import creator_hour as show
+        now=show.START-timedelta(minutes=45)
+        item=show.write(0)
+        stamp=int(show.START.timestamp())
+        meta=dict(title=item["title"],caption=item["caption"],creator_hour=True,when="2026-12-23 13:30")
+        video=self.video.read_bytes()
+        digest=hashlib.sha256(video).hexdigest()
+        delivery.telegram.return_value=dict(message_id=80)
+        with patch.object(server,"datetime",wraps=datetime) as clock, \
+             patch.object(server.time,"time",return_value=now.timestamp()), \
+             patch.object(server,"inspect_video",return_value=dict(digest=digest,seconds=37.1,
+                          caption=meta["caption"],bytes=len(video))),patch.object(delivery,"reserve_wake") as wake:
+            clock.now.return_value=now
+            self.assertEqual(server.script_preview(dict(meta,title="Reference"),digest,io.BytesIO(video),len(video))[0],400)
+            code,info=server.script_preview(meta,digest,io.BytesIO(video),len(video))
+            self.assertEqual(code,201)
+            key=info["id"]
+            wake.assert_called_once_with(stamp)
+            self.assertEqual(key,show.identity(show.START))
+            self.assertEqual(info["deadline"],stamp)
+            with patch.object(server,"dispatch"):
+                self.assertNotIn(key,server.creator_queue(now))
+                self.assertEqual(server.creator_queue(now),[])
+            self.assertIn("no longer",server.decide_timed(key,"approve",79))
+            self.assertIn("scheduled",server.decide_timed(key,"approve",80))
+            self.graph.assert_not_called()
+        with patch.object(server.time,"time",return_value=stamp),patch.object(server,"render") as render:
+            with server.database() as db:
+                db.execute("DELETE FROM jobs WHERE status='queued'")
+            server.timed_release("script-%")
+            server.timed_release("script-hour-%")
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.lookup(key)["status"],"posted")
+            self.assertEqual(self.graph.call_count,4)
+            render.assert_not_called()
 
     def test_inside_out_overnight_generation_and_catch_up(self):
         import inside
@@ -771,6 +832,7 @@ class ApprovalTest(unittest.TestCase):
             self.assertEqual(server.timed_release("script-%")[0],200)
             self.graph.assert_not_called()
         with patch.object(server.time,"time",return_value=slot.timestamp()), \
+             patch.object(server,"creator_queue",return_value=[]), \
              patch.object(server,"story_daily",return_value=(200,{"duplicate":True})):
             server.hourly(slot)
             server.timed_release("script-%")

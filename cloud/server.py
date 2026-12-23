@@ -28,6 +28,7 @@ import scripted
 import ig_week
 import stories
 import inside
+import creator_hour
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -65,6 +66,17 @@ def qc(folder, job=None):
     subtitles=(folder / "captions.srt").read_text()
     custom = bool(job and job.get("script"))
     motion=meta["animation_engine"]=="StoryMotion"
+    if meta["animation_engine"]=="CreatorHour":
+        item=creator_hour.validate(meta["script"])
+        number=meta["number"]
+        slot=creator_hour.START+timedelta(hours=number)
+        if (number<0 or job and job["id"]!=creator_hour.identity(slot)
+                or meta["voice"]!="edge:hi-IN-SwaraNeural" or meta["caption_language"]!="hi-Latn"
+                or meta["description"]!=item["caption"]
+                or [c.splitlines()[-1] for c in subtitles.strip().split("\n\n")]!=[r[1] for r in item["lines"]]
+                or number<len(creator_hour.LAUNCH)+len(creator_hour.LESSONS) and item!=creator_hour.write(number)):
+            raise ValueError("Creator Hour episode mismatch")
+        return inspect_video(video,item["caption"],True,duration_range=(31.95,40.08))
     if meta["animation_engine"]=="InsideOut":
         item = meta["script"]
         day = inside.START + timedelta(days=item["index"])
@@ -132,7 +144,12 @@ def inspect_video(video,text,series, *, duration_range=(15,20.08)):
 
 def render(job):
     key = job["id"]
-    if key.startswith("script-inside-"):
+    if key.startswith(creator_hour.PREFIX):
+        with database() as db:
+            job["avoid"]=[row[0] for row in db.execute("""SELECT topic FROM jobs
+                         WHERE id LIKE 'script-hour-%' AND message IS NOT NULL
+                         ORDER BY scheduled_at DESC LIMIT 72""")]
+    elif key.startswith("script-inside-"):
         with database() as db:
             job["avoid"] = [r[0] for r in db.execute("""SELECT topic || ' ' || COALESCE(caption,'')
                       FROM jobs WHERE id LIKE 'script-inside-%' AND id!=?
@@ -179,7 +196,10 @@ def render(job):
                 timer.cancel()
         folder = Path(tmp)
         result = qc(folder, job)
-        if key.startswith("script-inside-"):
+        if key.startswith(creator_hour.PREFIX):
+            item=json.loads((folder/"metadata.json").read_text())["script"]
+            result["topic"]="Creator Hour · "+item["title"]
+        elif key.startswith("script-inside-"):
             result["topic"] = json.loads((folder/"metadata.json").read_text())["script"]["topic"]
         elif key.startswith(("script-story-","tale-","manual-")):
             item = json.loads((folder/"metadata.json").read_text())["script"]
@@ -331,7 +351,7 @@ def enqueue(key, data):
             selection = db.execute("DELETE FROM next_edit WHERE id=1 RETURNING edit").fetchone()
             if selection:
                 requested=selection[0]
-        edit = None if key.startswith(("draft-","script-inside-")) else stories.choose_edit(db,key,requested)
+        edit = None if key.startswith(("draft-","script-inside-",creator_hour.PREFIX)) else stories.choose_edit(db,key,requested)
         db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part,script,scheduled_at,edit)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
                          data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at"),edit))
@@ -568,6 +588,15 @@ def script_preview(metadata,digest,stream,size):
     if (not 0<size<40_000_000 or not re.fullmatch("[a-f0-9]{64}",digest)
             or not 1<=len(title)<=55 or not scripted.english(title) or not 1<=len(caption)<=650):
         return 400,{}
+    if metadata.get("creator_hour"):
+        slot=datetime.fromtimestamp(when,IST)
+        number=creator_hour.index(slot)
+        if number>=len(creator_hour.LAUNCH):
+            return 400,{}
+        item=creator_hour.write(number)
+        if title!=item["title"] or caption!=item["caption"]:
+            return 400,{}
+        return offer_master(creator_hour.identity(slot),number+1,digest,stream,size,now,when,item)
     if metadata.get("inside"):
         slot = datetime.fromtimestamp(when,IST)
         if not inside.START<=slot.date()<inside.AUTO or (slot.hour,slot.minute)!=(11,45):
@@ -625,6 +654,8 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
             if custom:
                 item, total, name, stage = custom, 1, custom["title"], "script"
                 duration_range = (29.95,30.08) if key.startswith("script-inside-") else (3,60)
+                if key.startswith(creator_hour.PREFIX):
+                    duration_range=(31.95,40.08)
                 result = inspect_video(src,custom["caption"],True,duration_range=duration_range)
                 caption = result["caption"]
                 delivery.reserve_wake(scheduled)
@@ -648,6 +679,8 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
         topic = f"{name} · {custom['cast']} · {edit}" if edit else f"{name} · Part {part}/{total}"
         if key.startswith("script-inside-"):
             topic, total = custom["topic"], 7
+        elif key.startswith(creator_hour.PREFIX):
+            topic = "Creator Hour · "+name
         msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=total,topic=topic,edit=edit,
                                   title=item["title"],burst_at=scheduled,scheduled_at=scheduled,deadline=deadline),video)
         with database() as db:
@@ -686,6 +719,8 @@ def decide_timed(key, action, message):
     if not row:
         return "This preview is no longer active"
     prefix = ("Script · Part " if key.startswith("script-") else "Chintu & Bot · Ep ")+str(row["part"])+" "
+    if key.startswith(creator_hour.PREFIX):
+        prefix="Creator Hour · "
     if action=="reject":
         (STATE/(key+".mp4")).unlink(missing_ok=True)
         return prefix+"rejected. Nothing will be posted."
@@ -725,15 +760,30 @@ def story_daily(now=None):
 
 
 def hourly(now=None):
-    """At 11:45 prioritise today's approved release over the 3 PM render."""
+    """Give any due timed releases priority before starting new work."""
     now = now or datetime.now(IST)
-    if (now.hour,now.minute)==(11,45):
-        timed_release("script-inside-%")
-    else:
-        dispatch()
+    timed_release("script-%")
     _,studio=inside_daily(now)
     _,story=story_daily(now)
-    return 200,{"story":story,"inside":studio}
+    return 200,{"story":story,"inside":studio,"creator_hour":creator_queue(now)}
+
+
+def creator_queue(now):
+    """Fill upcoming :30 slots, including midnight, without renewing a reviewed video."""
+    queued=[]
+    for slot in creator_hour.slots(now):
+        number=creator_hour.index(slot)
+        key=creator_hour.identity(slot)
+        title=(creator_hour.write(number)["title"] if number<len(creator_hour.LAUNCH)+len(creator_hour.LESSONS)
+               else f"Tip {number+1}")
+        if retry_unseen(key):
+            queued.append(key)
+            continue
+        code,_=enqueue(key,dict(topic="Creator Hour · "+title,duration=37,part=number+1,
+                                scheduled_at=int(slot.timestamp()),voice="hi-IN-SwaraNeural"))
+        if code==202:
+            queued.append(key)
+    return queued
 
 
 def inside_daily(now):
@@ -748,6 +798,13 @@ def inside_daily(now):
         return 200,{"launch_week":True}
     plan=inside.episode(day)
     key="script-inside-"+day.isoformat()
+    if retry_unseen(key):
+        return 202,{"id":key,"retry":True}
+    return enqueue(key,dict(topic=plan["topic"],duration=30,part=plan["index"]+1,
+                            scheduled_at=int(slot.timestamp()),style="explainer"))
+
+
+def retry_unseen(key):
     # Retry only a pre-review failure. Never replace a reviewed or published master.
     with database() as db:
         retry = db.execute("""UPDATE jobs SET status='queued',stage='retry'
@@ -756,9 +813,7 @@ def inside_daily(now):
                 AND COALESCE(stage,'') NOT IN ('preview','instagram') RETURNING id""",(key,)).fetchone()
     if retry:
         dispatch()
-        return 202,{"id":key,"retry":True}
-    return enqueue(key,dict(topic=plan["topic"],duration=30,part=plan["index"]+1,
-                            scheduled_at=int(slot.timestamp()),style="explainer"))
+    return bool(retry)
 
 
 def decide_burst(key, action, message, now=None):
@@ -966,7 +1021,7 @@ def webhook(data):
                 msg = query["message"]
                 delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
                                   caption=msg.get("caption","").split("\n\nReview within")[0]+"\n\n"+result)
-            elif result.startswith(("Burst","Chintu & Bot","Script ·")):
+            elif result.startswith(("Burst","Chintu & Bot","Script ·","Creator Hour ·")):
                 msg = query["message"]
                 if msg.get("caption") is not None:
                     delivery.telegram("editMessageCaption",chat_id=msg["chat"]["id"],message_id=msg["message_id"],
@@ -1177,6 +1232,8 @@ class Handler(BaseHTTPRequestHandler):
             if LIVE and self.path == "/daily":
                 return self.reply(*daily())
             if LIVE and self.path == "/evening":
+                # The first evening review wake and a Creator Hour release coincide at 18:30.
+                timed_release("script-hour-%")
                 return self.reply(*evening())
             if LIVE and self.path == "/burst-retime":
                 return self.reply(*burst_retime(data["day"]))

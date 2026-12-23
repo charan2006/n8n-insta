@@ -68,6 +68,8 @@ def preview(job, video):
             caption = "3 PM STORY · "+job["topic"][:120]+"\n"+caption
         elif job["id"].startswith("script-inside-"):
             caption = "11:45 AM · INSIDE OUT\n"+caption
+        elif job["id"].startswith("script-hour-"):
+            caption = job["topic"]+"\n"+caption
         elif job.get("edit"):
             caption = "Edit: "+job["edit"]+"\n"+caption
     elif job["id"].startswith(("manual-","tale-")) and job.get("edit"):
@@ -145,7 +147,8 @@ def publish(job, video, write):
                     **headers, "Content-Type": "video/mp4", "x-upsert": "true",
                 }).raise_for_status()
             container = graph(account + "/media", media_type="REELS", video_url=base + "public/" + path,
-                              caption=job["caption"], share_to_feed="true", is_ai_generated="true", thumb_offset="0")["id"]
+                              caption=job["caption"], share_to_feed="true", is_ai_generated="true",
+                              thumb_offset="2000" if key.startswith("script-hour-") else "0")["id"]
             write(key, container=container)
         for _ in range(80):
             time.sleep(7)

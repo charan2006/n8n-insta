@@ -26,6 +26,16 @@ def main():
             print(f"progress:{round((percent-72)*5)}", flush=True)
             reported = time.monotonic()
 
+    if job["id"].startswith("script-hour-"):
+        import creator_hour
+        import gold_render
+        progress("script",0,"")
+        number = job["part"]-1
+        item = creator_hour.write(number,settings,job.get("avoid",[]))
+        progress("voice",0,"")
+        gold_render.produce(Path.cwd(),item,number,settings,progress=progress)
+        return
+
     if job["id"].startswith("script-inside-"):
         from datetime import date
         import inside

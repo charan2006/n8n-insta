@@ -4,6 +4,14 @@
 
 Open the private Telegram bot. **08:00 IST** starts the morning show. The evening show renders at **18:30 IST** and releases approved videos at **19:00 IST**. Instagram processing takes additional time. Tap **Post to Instagram** or **Post now instead** to publish the exact reviewed file immediately. A dated approval schedules it. **Reject** or no decision within 90 minutes prevents publication of that preview. If a publish result is uncertain, check Instagram before submitting the topic again.
 
+### Creator Hour · every hour at :30 IST
+
+Starting 23 Dec 2026 at 13:30 IST, the worker makes an original Instagram tip for each hour, including overnight. Each private **Schedule** button applies to that video only. Approve before its displayed time; a rejection or missed deadline skips the slot. `/week` shows prepared slots and their current decisions.
+
+The hourly `/expire` wake fills the next four slots, gradually extending the lead to eleven hours in the evening for overnight approvals. A dated `script-hour-YYYYMMDD-HH30` key prevents duplicates across uploads, generation and retries. Each reviewed master has a digest and its own Supabase release wake. At 18:30 the evening wake checks for the approved hourly release before starting a new evening render. The morning show, Inside Out, stories and Chintu & Bot keep their own keys.
+
+`cloud/creator_hour.py` supplies four launch walkthroughs, four worked examples and then rotating Gemini briefs that exclude recent titles. `cloud/gold_stage.py` and `cloud/gold_render.py` create the illustrated phone, moving type, Hindi narration, highlighted Roman Hindi captions, music and effects. The branded reference edit stays outside the deployment and queue. Launch masters can be rendered with `python /show/gold_render.py 1 2 3 4` from the mounted work directory with the same Docker environment as the stories below. Use `--preview` for contact sheets. `python3 scripts/creator_export.py` checks and packages the originals; `--review "$HOST"` also submits them for the four private decisions.
+
 ### Inside Out · 11:45 IST daily
 
 The Dec 23–29 launch consists of seven new sound experiments. Each uses the cel-shaded studio from the separate music-box demo, eight camera sequences, Hindi narration and highlighted Roman Hindi captions. The English SRT is a separate file. The shared performance score synchronizes strikes, graphics and audio. The launch masters are rendered at 1080×1920. The memory-limited worker renders the scene at 540×960 and scales it to 1080×1920 for encoding.
