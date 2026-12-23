@@ -160,10 +160,6 @@ def score(folder,shots,seed):
 
 def produce(job,item,settings,folder,progress):
     from ensemble_stage import Director, plan
-    from cast_search import select
-    progress("casting",0,"")
-    art=job.setdefault("art",{})
-    sources=select(item,art,folder,job.get("cast_cache"))
     progress("voice",0,"")
     profiles,starts,chunks,jaw,shapes=performance(folder,item)
     shots=plan(item,starts)
@@ -172,10 +168,10 @@ def produce(job,item,settings,folder,progress):
     seconds=item.get("duration",30)
     audio=mix_audio(settings,folder/"conversation.wav",seconds,music,folder,fx)
     encode(folder/"short.mp4",settings,seconds,audio,
-           lambda:Director(item,shots,starts,chunks,jaw,shapes,art),
+           lambda:Director(item,shots,starts,chunks,jaw,shapes),
            lambda u:progress("render",72+20*u,""))
     (folder/"captions.srt").write_text(srt(chunks))
     info=dict(title=item["title"],part=job["part"],script=item,description=item["caption"],duration=seconds,
               animation_engine="Ensemble",voice="edge:ensemble",voices=profiles,caption_language="en",
-              starts=starts,shots=shots,art_sources=sources)
+              starts=starts,shots=shots)
     (folder/"metadata.json").write_text(json.dumps(info,ensure_ascii=False,indent=2))

@@ -1,7 +1,5 @@
 """Parse a screenplay without sending directions, casting or speaker names to TTS."""
-import hashlib
 import re
-from pathlib import Path
 
 
 ALIASES = {
@@ -224,6 +222,7 @@ def parse(body,title,duration=30):
                     ("Hello","Yes","Now","But","Wait","Look","Well","Listen","Please","Okay","Hey","Stop","No",
                      "Then","Finally","Suddenly","Camera","Wide","Left","Right","Center","Close","Action","Today",
                      "One","Two","Three","First","Here","There","Run","Quick","Help","What","Why","Come","Before","After","Narrator",
+                     "Kid","Buddy","Friend","Sir","Mister","Miss","Dude","Guys","Everyone",
                      "Lightning","Energy","Night","Sparks","Zoom","India","Earth","The","Avengers","City")):
                 continue
             if not any(name in k.split() for k in cast):
@@ -243,31 +242,50 @@ def parse(body,title,duration=30):
                 fan=bool(set(cast)&ALIASES.keys() or re.search(r"fan[ -]?(?:theor|made)|what if|marvel",context,re.I)))
 
 
-def asset_file(root,name):
-    return Path(root)/("actor-"+hashlib.sha256(canonical(name).casefold().encode()).hexdigest()[:32]+".png")
-
-
 class MissingCast(ValueError):
     pass
 
 
-def missing_cast(item,root):
-    return [n for n in item["cast"] if n in ALIASES and not asset_file(root,n).is_file()]
+def missing_cast(item):
+    return [name for name in item.get("cast",{}) if name in ALIASES]
 
 
-def assets(item,root):
-    missing=missing_cast(item,root)
+def require_drawable(item):
+    missing=missing_cast(item)
     if missing:
         raise MissingCast("Unavailable cast: "+", ".join(missing))
-    return {name:str(path.resolve()) for name in item["cast"] if (path:=asset_file(root,name)).is_file()}
+
+
+def hashtags(item):
+    """Build a short text caption from the episode, independent of render availability."""
+    title=item.get("title","")
+    context="\n".join([title,*[r[1] for r in item["lines"]],
+                       *[r[2] for r in item["lines"] if r[2]],
+                       *[d["text"] for d in item.get("directions",[])]])
+    characters=list(dict.fromkeys(names(title)+missing_cast(item)+names(context)))
+    if not characters and not marvel(context):
+        return "#AnimatedStories #StoryTime"+(" #FanTheory" if item.get("fan") else "")
+    tags=[re.sub("[^A-Za-z0-9]","",name) for name in characters]
+    for term,pattern in (("Battleworld",r"battle\s?world|बैटलवर्ल्ड"),("SecretWars",r"secret wars"),
+                         ("Multiverse",r"multiverse|मल्टीवर्स"),("Avengers",r"avengers|एवेंजर्स"),
+                         ("Asgard",r"asgard"),("Wakanda",r"wakanda")):
+        if re.search(pattern,context,re.I):
+            tags.append(term)
+    return " ".join("#"+tag for tag in ["Marvel",*tags[:3],"FanTheory"])
+
+
+def caption(topic,item):
+    tags=hashtags(item)
+    fan="Fan theory · Fictional conversation\n" if "#FanTheory" in tags else ""
+    return fan+topic+"\n\n"+tags
 
 
 def prepare(job,item):
     import stories
+    require_drawable(item)
     seed=stories.identity(job["id"])
-    fan="Fan theory · Fictional conversation\n" if item["fan"] else ""
     return dict(item,seed=seed,edit=job["edit"],ensemble=True,
-                caption=fan+job["topic"]+"\n\n#AnimatedStories #StoryTime"+(" #FanTheory" if fan else ""))
+                caption=caption(job["topic"],item))
 
 
 def upgrade(item):

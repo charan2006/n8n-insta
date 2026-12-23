@@ -1029,8 +1029,8 @@ Spider-Man: What about me?"""
         self.assertEqual(item["directions"][1]["at"],4)
         self.assertEqual(item["place"],"hq")
         with self.assertRaises(ensemble.MissingCast):
-            ensemble.assets(item,server.STATE)
-        self.assertEqual(ensemble.asset_file(server.STATE,"Tony"),ensemble.asset_file(server.STATE,"Iron Man"))
+            ensemble.require_drawable(item)
+        self.assertEqual(ensemble.hashtags(item),"#Marvel #IronMan #DoctorDoom #SpiderMan #FanTheory")
         self.assertEqual(ensemble.names("Thor, Loki, Captain America, Scarlet Witch, Doctor Strange, Wolverine, Deadpool and Thanos"),
                         ["Thor","Loki","Captain America","Scarlet Witch","Doctor Strange","Wolverine","Deadpool","Thanos"])
 
@@ -1048,20 +1048,22 @@ Spider-Man: What about me?"""
             server.enqueue("script-198",server.scripted.parse(bulk.split(source)[1],datetime.now(server.IST)))
             command("/marvel pause")
             server.recover()
-            server.resume_cast()
             self.assertEqual(server.lookup("script-199")["status"],"paused")
             self.assertEqual(server.lookup("script-198")["status"],"queued")
             self.import_draft(201,source.replace("2/30","3/30").replace("16:00","16:15"))
             self.assertIn("paused",self.batch_action(201,"approve"))
             self.assertFalse(server.lookup("script-bulk-201-3"))
             command("/marvel resume")
-            self.assertIn("original cast",self.batch_action(201,"approve"))
-            self.assertIn("Queued 2",self.batch_action(201,"original"))
+            self.assertIn("no longer",self.batch_action(201,"original"))
+            self.assertIn("Queued 1 episode. 1 on hold",self.batch_action(201,"approve"))
+            self.assertEqual(server.lookup("script-bulk-201-1")["status"],"needs_art")
+            self.assertIn("#Loki",server.lookup("script-bulk-201-1")["caption"])
+            self.assertEqual(server.lookup("script-bulk-201-3")["status"],"queued")
             self.assertEqual(server.lookup("script-199")["status"],"paused")
             self.assertIsNone(server.lookup("script-bulk-201-1")["decision"])
         self.graph.assert_not_called()
 
-    def test_unavailable_cast_offers_original_designs_once_without_upload_prompt(self):
+    def test_unavailable_cast_keeps_script_and_tags_without_images_or_substitution(self):
         source="""/script 1/30 | tomorrow 16:00 | Iron Man Returns | comic
 [CAST]
 Tony: original request
@@ -1075,87 +1077,68 @@ Doom: Welcome back, Tony Stark.
 Peter: Did I miss something?"""
         with server.database() as db:
             db.execute("UPDATE render_settings SET paused=0 WHERE name='marvel'")
-        with patch.object(server,"dispatch") as dispatch:
-            draft=self.import_draft(306,source)
+        with patch.object(server,"render") as render:
+            msg={"from":{"id":123},"chat":{"id":123},"text":source}
+            server.webhook(dict(update_id=306,message=msg))
             card=delivery.telegram.call_args.kwargs
-            self.assertIn("Use original cast",card["reply_markup"])
+            self.assertNotIn("reply_markup",card)
             self.assertNotIn("/actor",card["text"])
             self.assertNotIn("PNG",card["text"])
-            self.assertIn("Iron Man →",card["text"])
-            self.assertFalse(server.lookup("script-306"))
-            self.assertIn("original cast",self.batch_action(306,"approve"))
-            self.assertIn("no longer",self.batch_action(306,"original",4321))
-            dispatch.assert_not_called()
-            self.assertIn("Queued one",self.batch_action(306,"original"))
-            self.assertIn("no longer",self.batch_action(306,"original"))
-            dispatch.assert_called_once()
-        job=server.lookup("script-bulk-306-1")
+            self.assertIn("#Marvel #IronMan #DoctorDoom #SpiderMan #FanTheory",card["text"])
+            server.webhook(dict(update_id=307,message=dict(msg,text="",caption="/actor Tony",
+                                                       document={"file_id":"test","mime_type":"image/png"})))
+            self.http.get.assert_not_called()
+            server.recover()
+            render.assert_not_called()
+        job=server.lookup("script-306")
         self.assertEqual(job["edit"],"comic")
-        self.assertEqual(job["status"],"queued")
+        self.assertEqual(job["status"],"needs_art")
         self.assertIsNone(job["decision"])
         item=json.loads(job["script"])
         self.assertEqual(len(item["cast"]),3)
-        roles=json.loads(draft["preview"])["replacements"]
-        first,second,third=[roles[name][0] for name in ("Iron Man","Doctor Doom","Spider-Man")]
-        self.assertEqual(item["lines"][0],[first,third+", wait!",None])
-        self.assertEqual(item["addresses"][0],second)
-        self.assertEqual(item["title"],first+" Returns")
-        self.assertNotIn("Tony",job["script"])
-        self.assertIn(first+" left",item["directions"][0]["text"])
-        self.assertFalse(ensemble.missing_cast(item,server.STATE))
+        self.assertEqual(item["lines"][0],["Iron Man","Peter, wait!",None])
+        self.assertEqual(item["addresses"][0],"Doctor Doom")
+        self.assertEqual(item["title"],"Iron Man Returns")
+        self.assertIn("Tony left",item["directions"][0]["text"])
         self.graph.assert_not_called()
 
-    def test_existing_unseen_episode_gets_one_bound_recast_card_after_restart(self):
-        command="/script 1/30 | tomorrow 16:00 | Iron Man Returns | comic\nTony: Wait!"
+    def test_rejected_replacement_can_only_restore_a_paused_text_draft(self):
+        command="/script 1/30 | tomorrow 16:00 | Elwin Returns | comic\nElwin: Wait!"
         params=server.scripted.parse(command,datetime.now(server.IST))
         with server.database() as db:
-            db.execute("UPDATE render_settings SET paused=0 WHERE name='marvel'")
+            db.execute("INSERT INTO script_batches(id,status,created) VALUES('held-script-42','original',unixepoch())")
         with patch.object(server,"dispatch"):
             server.enqueue("script-42",params)
-            server.write("script-42",status="needs_art")
-            delivery.telegram.return_value={"message_id":808}
-            for _ in range(2):
-                server.recover()
-                bulk.IMPORTS.submit(lambda:None).result(timeout=5)
-            delivery.telegram.assert_called_once()
+            server.write("script-42",status="offered",message=808,digest="exact")
+            names={"Elwin":"Iron Man"}
+            self.assertEqual(server.restore_draft("script-42",808,"exact",names)[0],409)
+            server.write("script-42",status="rejected",decision="reject")
+            self.assertEqual(server.restore_draft("script-42",807,"exact",names)[0],409)
+            self.assertEqual(server.restore_draft("script-42",808,"wrong",names)[0],409)
+            self.assertEqual(server.restore_draft("script-42",808,"exact",names)[0],201)
+            self.assertEqual(server.restore_draft("script-42",808,"exact",names)[0],409)
+            self.assertEqual(server.lookup("script-42")["status"],"rejected")
             self.assertEqual(server.lookup("script-42")["script"],params["script"])
-            self.assertIn("no longer",self.batch_action("held-script-42","original",807))
-            self.assertIn("Queued one",self.batch_action("held-script-42","original",808))
-            self.assertIn("no longer",self.batch_action("held-script-42","original",808))
-            job=server.lookup("script-42")
-            self.assertEqual(job["status"],"queued")
+            self.assertIn("no longer",server.decide_timed("script-42","approve",808))
+            job=server.lookup("script-42-restored")
+            self.assertEqual(job["status"],"paused")
             self.assertEqual(job["scheduled_at"],params["scheduled_at"])
             self.assertIsNone(job["message"])
             self.assertIsNone(job["decision"])
-            self.assertNotIn("Iron Man",job["topic"])
+            self.assertIn("Iron Man",job["topic"])
+            self.assertIn("#IronMan",job["caption"])
         self.graph.assert_not_called()
 
-    def test_art_search_ranks_relevant_cutouts_and_reuses_the_winner(self):
-        import cast_search
-        from PIL import Image
+    def test_story_hashtags_only_reflect_present_characters_and_context(self):
+        reply=ensemble.parse("Mira: Are you there?\nVale: Kid, I can hear you.","A message")
+        self.assertEqual(list(reply["cast"]),["Mira","Vale"])
+        self.assertEqual(reply["addresses"],["Vale","Mira"])
         item=ensemble.parse("The green wizard Elwin walked five miles.","A return")
         self.assertEqual(item["cast"],{"Elwin":"green wizard"})
         self.assertFalse(ensemble.marvel("A vision of the thing I saw five miles away."))
-        base=dict(source="rawpixel",license="cc0",mature=False,title="Wizard png sticker")
-        candidates=[dict(base,id="other",url="other",title="Knight illustration"),
-                    dict(base,id="small",url="small",title="Green wizard png sticker"),
-                    dict(base,id="bad",url="bad",license="by-nc"),
-                    dict(base,id="plain",url="plain"),
-                    dict(base,id="best",url="best",title="Green wizard illustration")]
-        def fetch(url):
-            if url=="small":
-                raise ValueError("too small")
-            return 5,Image.new("RGBA",(500,900))
-        with patch.object(cast_search.requests,"get") as request,patch.object(cast_search,"fetch",side_effect=fetch) as download:
-            request.return_value.json.return_value={"results":candidates}
-            cache=server.STATE/"cache"
-            sources=cast_search.select(item,{},server.STATE,cache)
-            self.assertEqual(sources["Elwin"]["id"],"best")
-            self.assertEqual(request.call_args.kwargs["params"]["q"],"wizard")
-            self.assertEqual({call.args[0] for call in download.call_args_list},{"small","best","plain"})
-            self.assertEqual(cast_search.select(item,{},server.STATE,cache),sources)
-            self.assertFalse(cast_search.select({"cast":{"Tony":"wizard"}},{},server.STATE,cache))
-            request.assert_called_once()
+        self.assertNotIn("#Marvel",ensemble.hashtags(item))
+        legacy={"title":"A trip to Asgard","lines":[["narrator","Loki meets Thor.",None]]}
+        self.assertEqual(ensemble.hashtags(legacy),"#Marvel #Loki #Thor #Asgard #FanTheory")
 
     def test_private_overflow_only_removes_verified_copies(self):
         import review_storage

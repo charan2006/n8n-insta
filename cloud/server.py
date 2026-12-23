@@ -169,8 +169,7 @@ def render(job):
     if job.get("script"):
         item=ensemble.upgrade(json.loads(job["script"]))
         job["script"]=json.dumps(item,ensure_ascii=False)
-        job["art"]=ensemble.assets(item,STATE)
-        job["cast_cache"]=str((STATE/"cast-cache").resolve())
+        ensemble.require_drawable(item)
     if key.startswith(creator_hour.PREFIX):
         with database() as db:
             job["avoid"]=[row[0] for row in db.execute("""SELECT topic FROM jobs
@@ -303,7 +302,7 @@ def process(key):
                     waiting=db.execute("""UPDATE jobs SET status='needs_art',stage='casting'
                                           WHERE id=? AND status='rendering'""",(key,)).rowcount
                 if waiting and LIVE:
-                    bulk.submit(database,STATE,key,existing=True)
+                    delivery.notify(job["topic"]+" · Cast locked. On hold.\n"+ensemble.hashtags(json.loads(job["script"])))
                 return
         if LIVE and not key.startswith("sample-"):
             if lookup(key)["status"]=="paused":
@@ -419,7 +418,12 @@ def enqueue(key, data):
         edit = None if key.startswith(("draft-","script-inside-",creator_hour.PREFIX)) else stories.choose_edit(db,key,requested)
         db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part,script,scheduled_at,edit)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
-                         data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at"),edit))
+                          data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at"),edit))
+        if data.get("script"):
+            item=json.loads(data["script"])
+            if ensemble.missing_cast(item):
+                db.execute("UPDATE jobs SET status='needs_art',stage='casting',caption=? WHERE id=?",
+                           (ensemble.caption(topic,item),key))
     dispatch()
     return 202, {"id": key}
 
@@ -680,6 +684,45 @@ def script_preview(metadata,digest,stream,size):
         return offer_master(key,1,digest,stream,size,now,when,film)
     return offer_master("script-master-"+digest[:32],1,digest,stream,size,now,when,
                         dict(title=title,caption=caption))
+
+
+def restore_draft(key,message,digest,names):
+    """Recover text only from a rejected legacy recast; never transfer its decision or media."""
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job=db.execute("""SELECT j.* FROM jobs j JOIN script_batches b ON b.id='held-'||j.id
+                          WHERE j.id=? AND j.message=? AND b.status='original' AND j.status='rejected'
+                          AND j.decision='reject' AND j.digest=? AND j.container IS NULL AND j.media IS NULL""",
+                       (key,message,digest)).fetchone()
+        if not job or db.execute("SELECT 1 FROM jobs WHERE id=?",(key+"-restored",)).fetchone():
+            return 409,{}
+        item=json.loads(job["script"])
+        if (not names or not set(names)<=set(item["cast"]) or not set(names.values())<=ensemble.ALIASES.keys()
+                or len(set(names.values()))!=len(names) or set(names.values()).intersection(item["cast"])):
+            return 400,{}
+        pattern=re.compile(r"(?<!\w)(?:"+"|".join(map(re.escape,names))+r")(?!\w)")
+        def restore(text):
+            return pattern.sub(lambda m:names[m[0]],text) if text else text
+        item["title"]=restore(item["title"])
+        item["cast"]={names.get(n,n):"" if n in names else restore(d) for n,d in item["cast"].items()}
+        item["lines"]=[[names.get(n,n),restore(t),restore(s)] for n,t,s in item["lines"]]
+        item["addresses"]=[names.get(n,n) for n in item["addresses"]]
+        item["directions"]=[dict(d,text=restore(d["text"])) for d in item["directions"]]
+        # Older parsers sometimes created a fourth actor for a reply like
+        # "Kid, ..." even though it addressed the previous speaker.
+        if (item["cast"].get("Kid")=="" and not any(line[0]=="Kid" for line in item["lines"])
+                and not any(re.search(r"\bKid\b",d["text"]) for d in item["directions"])):
+            for i,target in enumerate(item["addresses"]):
+                if i and target=="Kid" and item["lines"][i][1].startswith("Kid,") and item["lines"][i-1][0] in item["cast"]:
+                    item["addresses"][i]=item["lines"][i-1][0]
+            if "Kid" not in item["addresses"]:
+                del item["cast"]["Kid"]
+        topic=restore(job["topic"])
+        db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,part,script,scheduled_at,edit,caption,stage)
+                      VALUES(?,?,?,?,?,'paused',unixepoch(),?,?,?,?,?,'restored')""",
+                   (key+"-restored",topic,job["duration"],job["voice"],job["style"],job["part"],
+                    json.dumps(item,ensure_ascii=False),job["scheduled_at"],job["edit"],ensemble.caption(topic,item)))
+    return 201,{"id":key+"-restored","status":"paused"}
 
 
 def withdraw_master(key, message):
@@ -1045,7 +1088,7 @@ def decide(query):
         with database() as db:
             result,payload=bulk.confirm(db,batch,msg.get("message_id"),choice,datetime.now(IST))
         if payload is not None:
-            if choice in ("approve","original"):
+            if choice=="approve":
                 dispatch()
             bulk.IMPORTS.submit(bulk.followup,choice,payload)
         return result
@@ -1091,55 +1134,6 @@ def decide(query):
             dispatch()
 
 
-ACTOR_HELP = ("Send a transparent, full-body PNG as a Telegram file with the caption /actor NAME. "
-              "Use a single upright portrait or a horizontal row of four matching poses: listening, "
-              "small mouth, open mouth, reaction. Face right. Limit 3 MB and 3.2 megapixels. "
-              "Waiting scripts resume when all artwork is present. Each new preview needs approval.")
-
-
-def save_actor(name,document):
-    """Store only private-chat uploads, using a derived filename, never a submitted path."""
-    import io
-    from ensemble_cast import sprite_sheet
-    if (not re.fullmatch(r"[\w\u0900-\u097f .’'-]{1,46}",name) or not name.strip(" .")
-            or document.get("mime_type")!="image/png" or not 0<document.get("file_size",0)<=3_000_000):
-        raise ValueError(ACTOR_HELP)
-    name=ensemble.canonical(name)
-    remote=delivery.telegram("getFile",file_id=document["file_id"])
-    url="https://api.telegram.org/file/bot"+os.environ["TELEGRAM_BOT_TOKEN"]+"/"+remote["file_path"]
-    with delivery.requests.get(url,stream=True,timeout=25) as response:
-        response.raise_for_status()
-        buf=io.BytesIO()
-        for part in response.iter_content(65536):
-            buf.write(part)
-            if buf.tell()>3_000_000:
-                raise ValueError(ACTOR_HELP)
-    buf.seek(0)
-    frames=sprite_sheet(buf)
-    dest=ensemble.asset_file(STATE,name)
-    with tempfile.NamedTemporaryFile(dir=STATE,delete=False) as out:
-        out.write(buf.getvalue())
-    os.replace(out.name,dest)
-    return name,len(frames)
-
-
-def resume_cast():
-    with database() as db:
-        rows=db.execute("""SELECT id,script,topic FROM jobs WHERE status='needs_art' AND message IS NULL
-                           AND decision IS NULL AND scheduled_at>unixepoch() AND script IS NOT NULL""").fetchall()
-        for row in rows:
-            if bulk.paused(db) and ensemble.marvel_job(row):
-                continue
-            try:
-                item=ensemble.upgrade(json.loads(row["script"]))
-                ensemble.assets(item,STATE)
-            except ValueError:
-                continue
-            db.execute("""UPDATE jobs SET status='queued',stage='casting' WHERE id=? AND status='needs_art'
-                          AND message IS NULL AND decision IS NULL""",(row["id"],))
-    dispatch()
-
-
 def webhook(data):
     if "callback_query" in data:
         query = data["callback_query"]
@@ -1176,16 +1170,8 @@ def webhook(data):
     if str(msg.get("from", {}).get("id")) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return
     text = msg.get("text", "").strip().lstrip("\ufeff")
-    if msg.get("caption","").startswith("/actor "):
-        try:
-            name,count=save_actor(msg["caption"][7:].strip(),msg.get("document",{}))
-        except (ValueError,KeyError,OSError,delivery.requests.RequestException):
-            delivery.notify(ACTOR_HELP)
-            return
-        delivery.notify(f"Saved {name} · {count} pose(s). Checking waiting scripts.")
-        resume_cast()
-    elif text.startswith("/actor"):
-        delivery.notify(ACTOR_HELP)
+    if msg.get("caption","").startswith("/actor") or text.startswith("/actor"):
+        delivery.notify("Image imports are disabled. Scripts use drawn animation and keep their named cast.")
     elif "document" in msg:
         bulk.submit(database,STATE,data["update_id"],document=msg["document"])
     elif text in ("/help","/start"):
@@ -1257,7 +1243,7 @@ def webhook(data):
             if row["id"].startswith(("chintu-","script-")) and row["scheduled_at"]:
                 when = datetime.fromtimestamp(row["scheduled_at"], IST).strftime("%d %b %H:%M IST · ")
             if status=="needs_art":
-                status="waiting for cast choice"
+                status="cast locked · on hold"
             lines.append(f"{when}{status} · {row['topic'][:72]}" + ("\n" + row["permalink"] if row["permalink"] else ""))
         nxt = series_slot()
         pm = evening_slot()
@@ -1267,9 +1253,6 @@ def webhook(data):
     elif text.startswith("/script "):
         try:
             params = scripted.parse(text,datetime.now(IST))
-            if ensemble.missing_cast(json.loads(params["script"]),STATE):
-                bulk.submit(database,STATE,data["update_id"],source=text)
-                return
             key = f"script-{int(data['update_id'])}"
             code, _ = enqueue(key, params)
         except ValueError as exc:
@@ -1277,6 +1260,9 @@ def webhook(data):
             return
         if code==202:
             slot = datetime.fromtimestamp(params["scheduled_at"],IST).strftime("%d %b %Y, %H:%M")
+            if lookup(key)["status"]=="needs_art":
+                delivery.notify(lookup(key)["caption"]+"\n\nCast locked · on hold. No video scheduled for publication.")
+                return
             delivery.notify(f"Queued {params['topic']} · {lookup(key)['edit']} for {slot} IST. Approve the video before then to publish.")
     elif text.startswith(("/story ","/reel ")):
         narrative = text.startswith("/story ")
@@ -1375,6 +1361,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"rows":week()})
             if LIVE and self.path == "/withdraw-master":
                 return self.reply(*withdraw_master(data["id"],data["message"]))
+            if LIVE and self.path == "/restore-draft":
+                return self.reply(*restore_draft(data["id"],data["message"],data["digest"],data["names"]))
             if self.path == "/series-sample":
                 return self.reply(*series_sample())
             if LIVE and self.path == "/move-to-today":
@@ -1426,11 +1414,12 @@ class Handler(BaseHTTPRequestHandler):
                 maximum = Path("/sys/fs/cgroup/memory.max")
                 with database() as db:
                     held=bulk.paused(db)
-                    casts=db.execute("""SELECT message FROM script_batches WHERE id LIKE 'held-%'
-                                        AND status='draft' AND message IS NOT NULL""").fetchall()
+                    casts=db.execute("""SELECT j.id,j.message,j.topic FROM jobs j JOIN script_batches b
+                                        ON b.id='held-'||j.id WHERE b.status='original'
+                                        AND j.status='rejected' AND j.decision='reject'""").fetchall()
                 return self.reply(200, {"live": LIVE, "job": lookup(data["id"]), "next": series_slot(),
                                         "marvel_paused":held,
-                                        "cast_offers":[r["message"] for r in casts],
+                                        "alternate_previews":[dict(r) for r in casts],
                                         "evening":evening_slot(),"busy": LOCK.locked(),
                                         "free":shutil.disk_usage(STATE).free,
                                         "peak": int(peak.read_text()) if peak.exists() else None,
@@ -1477,16 +1466,16 @@ def recover():
                           AND decision IS NULL AND container IS NULL AND media IS NULL
                           AND COALESCE(stage,'') NOT IN ('preview','instagram')""")
             bulk.hold(db)
-            waiting_cast=db.execute("""SELECT id FROM jobs WHERE status='needs_art' AND script IS NOT NULL
-                                       AND scheduled_at>unixepoch() AND message IS NULL AND decision IS NULL
-                                       AND NOT EXISTS(SELECT 1 FROM script_batches WHERE id='held-'||jobs.id)""").fetchall()
+            for row in db.execute("""SELECT id,topic,script FROM jobs WHERE status IN ('paused','needs_art')
+                                     AND script IS NOT NULL AND message IS NULL AND decision IS NULL""").fetchall():
+                item=json.loads(row["script"])
+                if ensemble.marvel_job(row):
+                    db.execute("UPDATE jobs SET caption=? WHERE id=?",(ensemble.caption(row["topic"],item),row["id"]))
         uncertain = db.execute("UPDATE jobs SET status='uncertain' WHERE status='publishing' RETURNING id").fetchall()
         approved = db.execute("SELECT id FROM jobs WHERE status='approved'").fetchone()
     if LIVE:
         for row in pending_imports:
             bulk.IMPORTS.submit(bulk.preview,database,STATE,row["id"])
-        for row in waiting_cast:
-            bulk.submit(database,STATE,row["id"],existing=True)
         for row in interrupted + uncertain:
             if lookup(row["id"])["status"] in ("queued","paused"):
                 continue

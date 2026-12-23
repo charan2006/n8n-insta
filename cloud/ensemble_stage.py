@@ -7,7 +7,7 @@ import re
 from PIL import Image, ImageColor, ImageDraw
 
 import ensemble
-from ensemble_cast import design, rig, load_art
+from ensemble_cast import design, rig
 from story_art import backdrop, captions, optics, title
 from story_cast import Pen
 
@@ -195,11 +195,10 @@ def positions(shot,speaker,target):
 
 
 class Director:
-    def __init__(self,item,shots,starts,chunks,jaw,shapes,art):
+    def __init__(self,item,shots,starts,chunks,jaw,shapes):
         self.item,self.shots,self.starts,self.chunks=item,shots,starts,chunks
         self.jaw,self.shapes=jaw,shapes
         self.specs={n:design(n,s,i) for i,(n,s) in enumerate(item["cast"].items())}
-        self.sprites={n:load_art(path) for n,path in art.items()}
         self.place=None
         self.cuts=[s["start"] for s in shots]
 
@@ -227,17 +226,11 @@ class Director:
                 p.oval(270+side*118,383-121*beat,42,42,"#fff4a3","#ffd14a",4)
         frame=min(len(self.jaw)-1,round(t*30))
         for name,x,y,k,flip,back in positions(s,role,target):
-            sprite=self.sprites.get(name)
-            if s["camera"]=="wide" and hasattr(sprite,"kind"):
-                scale={"wizard":.76,"owl":.80,"robot":.87}[sprite.kind]
-                x=270+(x-270)*.88
-                y+=-46 if sprite.kind=="owl" else 285*k*(1-scale)
-                k*=scale
             talking=role==name and chunk.start<=t<chunk.end
             mood="shock" if "?" in sub or (name==target and "!" in sub) else "angry" if "!" in sub else "smile" if i%3==0 else "calm"
             cues=[piece.lower() for piece in re.split(r"[,.;]",s["direction"]) if name.casefold() in piece.casefold()]
             action=" ".join(cues) or ("point" if talking and j%3==1 else "guard" if name==target and mood=="shock" else "")
-            rig(im,name,self.specs[name],sprite,x,y,k,flip,t,talking,
+            rig(im,name,self.specs[name],x,y,k,flip,t,talking,
                 self.jaw[frame] if talking else 0,self.shapes[frame]>0,mood,action,beat,back)
         im=optics(im,item["edit"],i,t,local,u,item["seed"],panels=True)
         d=ImageDraw.Draw(im,"RGBA")
@@ -258,4 +251,4 @@ class Director:
         return im
 
     def close(self):
-        self.sprites.clear()
+        self.bg=None

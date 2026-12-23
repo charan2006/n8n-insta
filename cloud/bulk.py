@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 
 import delivery
 import ensemble
-import recast
 import scripted
 import stories
 
@@ -30,7 +29,7 @@ Narrator: A second gate opened.
 Default 30 seconds. Use 15s–60s for a different length. Dates and times are IST. Use Edit to download and resubmit corrections. Approve All reserves the listed slots for generation. Approve each finished video separately before its deadline. Cancel discards this draft.
 
 /script — individual script and scene syntax
-For automatic original artwork, try [CAST] followed by a line like Elwin: blue wizard. If a role is unavailable, review the proposed original cast before generating.
+Scripts use drawn animation only. An unavailable cast holds that episode without substitutions.
 /marvel — check rendering status. /marvel pause or /marvel resume controls new submissions. Old paused jobs stay on hold.
 /week — calendar  ·  /status — recent jobs  ·  /styles — editing styles"""
 
@@ -120,14 +119,15 @@ def inspect(db,source,now,state):
             episodes.add(params["part"])
             slots.add(params["scheduled_at"])
             params["edit"]=params["edit"] or list(stories.STYLES)[(index-1)%len(stories.STYLES)]
-            missing.update(ensemble.missing_cast(item,state))
-            entries.append(dict(ref=item["part"],title=item["title"],params=params))
+            unavailable=ensemble.missing_cast(item)
+            missing.update(unavailable)
+            entries.append(dict(ref=item["part"],title=item["title"],params=params,missing=unavailable,
+                                tags=ensemble.hashtags(item)))
         except ValueError as exc:
             entries.append(dict(ref=ref,error=str(exc)))
     held=paused(db) and any(ensemble.marvel_job(dict(r["params"],id="script-bulk"))
                             for r in entries if "params" in r)
-    return dict(entries=entries,missing=sorted(missing),held=held,
-                replacements=recast.propose(entries,sorted(missing)))
+    return dict(entries=entries,missing=sorted(missing),held=held)
 
 
 def summary(draft,approved=False):
@@ -142,17 +142,18 @@ def summary(draft,approved=False):
         else:
             p=row["params"]
             stamp=datetime.fromtimestamp(p["scheduled_at"],IST)
-            lines.append(f"{row['ref']} · {stamp:%Y-%m-%d %H:%M} · {row['title']} · {p['edit']} · {p['duration']}s")
-    if draft.get("replacements") and not approved and not failed:
-        lines.append("\n"+recast.explanation(draft["replacements"]))
+            suffix=" · cast on hold" if row.get("missing") else ""
+            lines.append(f"{row['ref']} · {stamp:%Y-%m-%d %H:%M} · {row['title']} · {p['edit']} · {p['duration']}s{suffix}")
+            if row.get("tags","").startswith("#Marvel "):
+                lines.append(row["tags"])
+    if draft["missing"]:
+        lines.append("\nCast locked. Episodes with unavailable characters stay on hold: "+", ".join(draft["missing"]))
     if draft.get("held") and not approved:
         lines.append("\nMarvel rendering is paused. Use /marvel resume before approving a new Marvel batch.")
     if failed:
         lines.append("\nNothing queued. Edit and resend the corrected file, or cancel.")
     elif approved:
         lines.append("\nSlots reserved. Approve each video separately before its time to publish.")
-    elif draft.get("replacements"):
-        lines.append("\nChoose the original cast to generate a private preview. Publishing still requires your approval.")
     else:
         lines.append("\nApprove All queues generation only. Each video still needs your approval to publish.")
     return "\n".join(lines)
@@ -195,33 +196,12 @@ def preview(database,state,key):
             return
         source=download(json.loads(row["document"])) if row["document"] else row["source"]
         with database() as db:
-            if key.startswith("held-"):
-                job=waiting(db,key[5:])
-                if not job or paused(db):
-                    db.execute("DELETE FROM script_batches WHERE id=?",(key,))
-                    return
-                item=ensemble.upgrade(json.loads(job["script"]))
-                params={k:job[k] for k in ("part","topic","edit","scheduled_at")}
-                params.update(script=json.dumps(item,ensure_ascii=False),duration=item.get("duration",30))
-                entries=[dict(ref=item["part"],title=item["title"],params=params)]
-                missing=ensemble.missing_cast(item,state)
-                if not missing:
-                    db.execute("DELETE FROM script_batches WHERE id=?",(key,))
-                    return
-                draft=dict(entries=entries,missing=missing,replacements=recast.propose(entries,missing))
-            else:
-                draft=inspect(db,source,datetime.fromtimestamp(row["created"],IST),state)
+            draft=inspect(db,source,datetime.fromtimestamp(row["created"],IST),state)
             db.execute("UPDATE script_batches SET source=?,preview=?,status='sending' WHERE id=?",
                        (source,json.dumps(draft,ensure_ascii=False),key))
-        actions=[("cancel","Cancel")]
-        if not key.startswith("held-"):
-            actions.insert(0,("edit","✏️ Edit"))
+        actions=[("edit","✏️ Edit"),("cancel","Cancel")]
         if not any("error" in r for r in draft["entries"]):
-            if draft["replacements"]:
-                label="Use original cast" if len(draft["entries"])==1 else "Approve All · original cast"
-                actions.insert(0,("original",label))
-            else:
-                actions.insert(0,("approve","✅ Approve All"))
+            actions.insert(0,("approve","✅ Approve All"))
         buttons=[[dict(text=label,callback_data=f"batch:{key}:{action}") for action,label in actions]]
         msg=send(summary(draft),buttons)
         with database() as db:
@@ -232,14 +212,8 @@ def preview(database,state,key):
         delivery.notify(str(exc) if isinstance(exc,ValueError) else "Could not read this batch. Resend the TXT or message.")
 
 
-def waiting(db,job_id):
-    return db.execute("""SELECT * FROM jobs WHERE id=? AND status='needs_art'
-                         AND scheduled_at>unixepoch() AND message IS NULL AND decision IS NULL
-                         AND digest IS NULL AND container IS NULL AND media IS NULL""",(job_id,)).fetchone()
-
-
-def submit(database,state,update_id,source="",document=None,*,existing=False):
-    key="held-"+update_id if existing else str(int(update_id))
+def submit(database,state,update_id,source="",document=None):
+    key=str(int(update_id))
     with database() as db:
         inserted=db.execute("""INSERT OR IGNORE INTO script_batches(id,status,created,source,document)
                                VALUES(?,'reading',unixepoch(),?,?)""",
@@ -252,51 +226,43 @@ def confirm(db,key,message,action,now):
     """Recheck the frozen timestamps and reserve the whole draft under one write lock."""
     db.execute("BEGIN IMMEDIATE")
     row=db.execute("SELECT * FROM script_batches WHERE id=? AND message=? AND status='draft'",(key,message)).fetchone()
-    if not row or action not in ("approve","original","edit","cancel"):
+    if not row or key.startswith("held-") or action not in ("approve","edit","cancel"):
         return "This batch is no longer active.",None
-    existing=key.startswith("held-")
-    if existing and (action not in ("original","cancel") or not waiting(db,key[5:])):
-        return "This episode is no longer waiting for a cast.",None
-    if action in ("approve","original"):
+    if action=="approve":
         draft=json.loads(row["preview"])
         if paused(db) and any(ensemble.marvel_job(dict(r["params"],id="script-bulk"))
                               for r in draft["entries"] if "params" in r):
             return "Marvel rendering is paused. Use /marvel resume when ready.",None
-        if draft["missing"] and action!="original":
-            return "Review the original cast before generating. Edit and resubmit older drafts.",None
-        if action=="original" and not draft.get("replacements"):
-            return "This preview has no proposed cast.",None
+        if draft.get("replacements"):
+            return "Cast changes are disabled. Tap Edit to resubmit this older draft.",None
         for entry in draft["entries"]:
             if "error" in entry:
                 return "Correct all invalid commands first.",None
-            if action=="original":
-                entry["params"]=recast.adapt(entry["params"],draft["replacements"])
-                entry["title"]=json.loads(entry["params"]["script"])["title"]
-            if existing:
-                continue
             try:
                 validate_slot(db,entry["params"],now)
             except ValueError as exc:
                 return f"{entry['ref']}: {exc} Tap Edit and resubmit.",None
+        missing=set()
         for entry in draft["entries"]:
             p=entry["params"]
-            if existing:
-                db.execute("""UPDATE jobs SET topic=?,script=?,duration=?,status='queued',stage='casting'
-                              WHERE id=?""",(p["topic"],p["script"],p["duration"],key[5:]))
-                continue
+            item=json.loads(p["script"])
+            entry["missing"]=ensemble.missing_cast(item)
+            missing.update(entry["missing"])
+            status="needs_art" if entry["missing"] else "queued"
             job=f"script-bulk-{key}-{p['part']}"
-            db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,part,script,scheduled_at,edit)
-                       VALUES(?,?,?,'hi-IN-MadhurNeural','story','queued',?,?,?,?,?)""",
-                       (job,p["topic"],p["duration"],int(now.timestamp()),p["part"],p["script"],p["scheduled_at"],p["edit"]))
-        result=("Queued one episode. Review the finished video." if len(draft["entries"])==1
-                else f"Queued {len(draft['entries'])} episodes. Review each finished video.")
+            db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,part,script,scheduled_at,edit,caption)
+                       VALUES(?,?,?,'hi-IN-MadhurNeural','story',?,?,?,?,?,?,?)""",
+                       (job,p["topic"],p["duration"],status,int(now.timestamp()),p["part"],p["script"],p["scheduled_at"],p["edit"],
+                        ensemble.caption(p["topic"],item)))
+        draft["missing"]=sorted(missing)
+        held=sum(bool(r["missing"]) for r in draft["entries"])
+        count=len(draft["entries"])-held
+        result=f"Queued {count} episode{'s' if count!=1 else ''}. {held} on hold. Review each finished video."
         payload=draft
     elif action=="edit":
         result="Draft closed. Edit the TXT and send it back for a new preview."
         payload=row["source"]
     else:
-        if existing:
-            db.execute("UPDATE jobs SET status='withdrawn' WHERE id=?",(key[5:],))
         result,payload="Batch cancelled. Nothing scheduled.",None
     db.execute("UPDATE script_batches SET status=?,source=NULL,document=NULL,preview=NULL WHERE id=?",(action,key))
     return result,payload
@@ -307,5 +273,5 @@ def followup(action,payload):
         delivery.telegram("sendDocument",chat_id=os.environ["TELEGRAM_CHAT_ID"],
                           files={"document":("edit-scripts.txt",payload.encode("utf-8"),"text/plain")},
                           caption="Edit this file and upload the corrected version to get a fresh preview.")
-    elif action in ("approve","original"):
+    elif action=="approve":
         send(summary(payload,approved=True))

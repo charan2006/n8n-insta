@@ -1,12 +1,11 @@
-"""Jointed original action rigs and optional owner-supplied transparent sprite strips."""
+"""Jointed original action rigs drawn entirely from geometric primitives."""
 from math import pi, sin, cos
 import re
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import ImageDraw
 from story_cast import Pen, tint
 from stories import identity
 from ensemble import ALIASES
-import storybook
 
 INK="#101328"
 WHITE="#fff7e6"
@@ -28,53 +27,7 @@ def design(name,desc,index):
                 light=("#91fcff","#fff098","#ffafe4","#fcfea0")[kind])
 
 
-def sprite_sheet(path):
-    with Image.open(path) as src:
-        if src.format!="PNG" or src.width*src.height>3_200_000 or src.height<96 or src.height>2000:
-            raise ValueError("Use a PNG up to 3.2 megapixels and 96–2000 pixels tall.")
-        im=src.convert("RGBA")
-    if im.getchannel("A").getextrema()!=(0,255):
-        raise ValueError("Use a transparent PNG with an opaque character.")
-    # 4 equal cells: listening, small mouth, open mouth, reaction.
-    count=4 if im.width>=im.height*1.4 else 1
-    if im.width%count or not .22<=im.width/count/im.height<=1.15:
-        raise ValueError("Send one portrait or four matching portrait cells.")
-    w=im.width//count
-    cells=[]
-    for n in range(count):
-        frame=im.crop((w*n,0,w*(n+1),im.height))
-        if not frame.getbbox():
-            raise ValueError("Every expression cell needs artwork.")
-        frame.thumbnail((560,960),Image.Resampling.LANCZOS)
-        cells.append(frame)
-    return cells
-
-
-def load_art(path):
-    return storybook.load(path) or sprite_sheet(path)
-
-
-def render_sprite(im,cells,x,y,k,flip,t,jaw,react,gesture):
-    cell=0 if len(cells)==1 else (2 if jaw>.52 else 1 if jaw>.07 else 3 if react>.48 else 0)
-    sprite=cells[cell]
-    height=round(710*k)
-    width=round(sprite.width*height/sprite.height)
-    sprite=sprite.resize((width,height),Image.Resampling.BILINEAR)
-    if flip<0:
-        sprite=ImageOps.mirror(sprite)
-    if len(cells)==1 and jaw>.12:
-        # A small localized jaw displacement for a single front-facing illustration.
-        top,base,end=int(.12*height),int(.17*height),int(.23*height)
-        bend=base+int(jaw*.012*height)
-        sprite=sprite.transform(sprite.size,Image.Transform.MESH,[
-            ((0,a,width,b),(0,c,0,d,width,d,width,c)) for a,b,c,d in
-            ((0,top,0,top),(top,bend,top,base),(bend,end,base,end),(end,height,end,height))],
-            Image.Resampling.BILINEAR)
-    sprite=sprite.rotate(flip*(gesture*4-react*5+sin(t)*1.5),Image.Resampling.BILINEAR)
-    im.paste(sprite,(round(x*2-width/2),round(y*2-118*k)),sprite)
-
-
-def rig(im,name,spec,cells,x,y,k,flip,t,active,jaw,rounded,emotion,action,beat,back=False):
+def rig(im,name,spec,x,y,k,flip,t,active,jaw,rounded,emotion,action,beat,back=False):
     kind,c,light=spec["kind"],spec["color"],spec["light"]
     seed=spec["seed"]%311
     phase=t*(2.1+kind*.23)+seed
@@ -92,14 +45,8 @@ def rig(im,name,spec,cells,x,y,k,flip,t,active,jaw,rounded,emotion,action,beat,b
     y+=k*(3*sin(phase)+3*jaw-5*react)
     p=Pen(ImageDraw.Draw(im,"RGBA"),x,y,k,flip)
     p.oval(0,296,81,12,"#08081f90")
-    if isinstance(cells,storybook.Puppet):
-        cells.draw(im,x,y,k,flip,t,jaw,react,gesture,phase)
-        return
-    if cells:
-        render_sprite(im,cells,x,y,k,flip,t,jaw,react,gesture)
-        return
     if name in ALIASES:
-        raise ValueError("Missing supplied actor artwork: "+name)
+        raise ValueError("Cast locked: "+name)
     dark=tint(c,.48)
     skin,hair=spec["skin"],spec["hair"]
     w=(48,65,44,55)[kind]
