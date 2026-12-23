@@ -588,6 +588,65 @@ class ApprovalTest(unittest.TestCase):
             self.assertFalse((server.STATE/(key+".mp4")).exists())
         self.graph.assert_not_called()
 
+    def test_draft_private_deduplicated_no_render_or_booking(self):
+        import ig_agent
+        draft = ig_agent.check(dict(title="The Deadline",hooks=[
+            [14,"bot","Still blank after 12 pages?","Exam tomorrow?"],
+            [2,"bot","Stop rereading your 12 pages of notes.","Close the book","बारह पन्ने मत पढ़ो।"],
+            [24,"bot","Your 12 pages of notes just failed you.","12 pages left"]],
+            body=[["chintu","My exam's tomorrow, Bot!","Tomorrow!"],["bot","What's a stack?","Stack?"],
+                  ["chintu","This?","A pile? "],["bot","Put the red plate on top of these 2 plates.","Red on top"],
+                  ["bot","Which comes off first?","Which one?"],["chintu","Red! Last in, first out!","LIFO"],
+                  ["bot","You just explained a stack without even opening your notes once, Chintu.","Stack = LIFO"],
+                  ["chintu","Only 12 pages left.","Save it"]]))
+        self.assertTrue(draft["lines"][0][1].startswith("Stop"))
+        self.assertIn("Bot: बारह पन्ने मत पढ़ो। | Stop",draft["command"])
+        self.assertIn("without even opening your notes once",draft["command"])
+        self.assertTrue(all(b["dur"]<=4 for b in draft["timing"]["beats"]))
+        message = {"chat":{"id":123},"from":{"id":321},"text":"/draft A test"}
+        with patch.object(server.subprocess,"check_output",return_value=json.dumps(
+                dict(report=ig_agent.report(draft),command=draft["command"]))) as llm, \
+                patch.object(server,"render") as render, patch.object(delivery,"reserve_wake") as wake:
+            server.webhook(dict(message=message,update_id=99))
+            self.assertFalse(server.lookup("draft-99"))
+            message["from"]["id"]=123
+            for _ in range(2):
+                server.webhook(dict(message=message,update_id=99))
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.lookup("draft-99")["status"],"drafted")
+            llm.assert_called_once()
+            self.assertNotIn("TELEGRAM_CHAT_ID",llm.call_args.kwargs["env"])
+            render.assert_not_called()
+            wake.assert_not_called()
+            self.graph.assert_not_called()
+
+    def test_master_review_and_calendar_do_not_grant_approval(self):
+        data = b"private master"
+        digest = hashlib.sha256(data).hexdigest()
+        meta = dict(when="tomorrow 17:00",title="The Stack Test",caption="Save this. #CS")
+        def offer():
+            return server.script_preview(meta,digest,io.BytesIO(data),len(data))
+        with patch.object(server,"inspect_video",return_value=dict(digest=digest,seconds=24.8,
+                          caption=meta["caption"],bytes=len(data))), patch.object(delivery,"reserve_wake") as wake:
+            delivery.telegram.return_value = dict(message_id=555)
+            code,review = offer()
+            self.assertEqual(code,201)
+            self.assertTrue(offer()[1]["duplicate"])
+            wake.assert_called_once_with(review["scheduled_at"])
+        rows = server.week()
+        self.assertEqual(len(rows),15)
+        self.assertEqual(rows[3]["status"],"review")
+        self.assertIn("The Stack Test",rows[3]["title"])
+        self.assertIn("AI Kitchen 1/5",rows[-4]["title"])
+        self.assertIn("Room Remix 1/5",rows[-3]["title"])
+        self.assertIsNone(server.lookup(review["id"])["decision"])
+        self.assertIn("rejected",server.decide_timed(review["id"],"reject",555))
+        self.assertIn("no longer",server.decide_timed(review["id"],"approve",555))
+        with patch.object(server.time,"time",return_value=review["scheduled_at"]):
+            self.assertEqual(server.timed_release("script-%")[0],200)
+        self.graph.assert_not_called()
+
     def test_script_part_exact_dialogue_time_and_command_access(self):
         now = datetime(2026,12,31,22,30,tzinfo=server.IST)
         text = "/script 2/7 | tomorrow 5:07 pm | AI class\nChintu: हो गया? | Done?\nBot: Yes!"

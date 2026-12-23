@@ -58,10 +58,15 @@ def record(folder, item):
     with ThreadPoolExecutor(3) as pool:
         clips = list(pool.map(lambda pair: take(folder, pair[1], pair[0]), enumerate(item["lines"])))
     lengths = np.array([len(c)/RATE for c in clips])
-    if "beats" in item:
+    if "beats" in item and len(clips)==6:
         beats = np.array(item["beats"], dtype=float)
         # Reserve a reaction after every line, especially the slow turn and the closing gag.
         gaps = np.array([.28, .3, .25, .4, .85, 1.12])
+        limit = 24.8
+    elif "beats" in item:
+        beats = np.array(item["beats"],dtype=float)
+        gaps = np.full(len(clips),.2)
+        gaps[-1] = .86
         limit = 24.8
     else:
         gaps = np.full(len(clips), .38)

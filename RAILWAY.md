@@ -4,6 +4,27 @@
 
 Open the private Telegram bot. **08:00 IST** starts the morning show. The evening show renders at **18:30 IST** and releases approved videos at **19:00 IST**. Instagram processing takes additional time. Tap **Post to Instagram** or **Post now instead** to publish the exact reviewed file immediately. A dated approval schedules it. **Reject** or no decision within 90 minutes prevents publication of that preview. If a publish result is uncertain, check Instagram before submitting the topic again.
 
+### Instagram drafts and weekly plan
+
+- `/draft Chintu sends the wrong one of three final PDFs. Show one better filename.` returns a scored English script, timed screen cues and an editable `/script` message with Hindi dialogue and English captions. The example time is a placeholder. Edit it and send the message back to request a render. Review the resulting video separately.
+- `/week` reads the current seven-day IST calendar, including advance decisions and the independently scheduled comedy and custom Reels. **Scheduled** means already approved. **Review** means an open decision. **Day-of review** and **18:30 review** are projections. Use `/status` for published links.
+- For a downloadable snapshot, run `python3 scripts/ig_export.py "$HOST"` (Pillow) for PNG and CSV, or `python3 scripts/cloud.py "$HOST" week` for JSON.
+
+The pinned [Instagram Agent Skill](vendor/instagram-agent-skill/SOURCE.md) supplies `ig-reel` (26 formulas, hook scoring, beat timing), `ig-human` (copy cleanup and voice checks) and `ig-plan` (weekly editorial guidance). See [the December plan](INSTAGRAM-WEEK.md). The writing process uses the configured Gemini provider and receives no publishing credentials. The scores describe English copy, not predicted reach; speech and reactions determine the recorded duration. A draft has no approval buttons, wake or video. Only the separately submitted script enters the Studio3D pipeline.
+
+To reproduce the study demo from the project root with the existing local renderer:
+
+```sh
+mkdir -p data/work/ig-demo
+docker run --rm -v "$PWD/cloud:/show:ro" -v "$PWD/vendor:/vendor:ro" \
+  -v "$PWD/scripts/ig_demo.py:/ig_demo.py:ro" -v "$PWD/data/work/ig-demo:/work" \
+  -e PYTHONPATH=/vendor/purffle-shorts:/show -e FPS=30 -e LANGUAGE=hi \
+  -e OPENBLAS_NUM_THREADS=1 -e LP_NUM_THREADS=2 -e STUDIO3D_LOW_MEMORY=1 \
+  --entrypoint python reel-factory-purffle:local -u /ig_demo.py
+```
+
+Add `--preview` after `/ig_demo.py` for a storyboard. `python3 scripts/cloud.py "$HOST" demo-review --day YYYY-MM-DD` sends the checked master to private Telegram review for 17:00 IST. The authenticated `/script-preview` upload rechecks the digest and format, reserves the script wake, and deduplicates the same master across dates. An expired or rejected card cannot be reused.
+
 ### Custom scripts
 
 Send `/script PART | WHEN | TITLE` on the first line of a Telegram message, then the exact spoken script below it. For example:

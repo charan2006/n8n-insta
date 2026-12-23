@@ -25,6 +25,7 @@ import evenings
 import burst
 import chintu
 import scripted
+import ig_week
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -149,9 +150,29 @@ def render(job):
         write(key, **result, stage="qc", finished=int(time.time()))
 
 
+def send_draft(idea):
+    allowed = ("PATH","LANG","LLM_PROVIDER","LLM_MODEL","GEMINI_API_KEY","GEMINI_FALLBACK_MODEL",
+               "OPENBLAS_NUM_THREADS")
+    env = {k:os.environ[k] for k in allowed if k in os.environ}
+    with tempfile.TemporaryDirectory() as tmp:
+        output = subprocess.check_output([sys.executable,str(HERE/"ig_agent.py")],input=idea,
+                                         env=env,cwd=tmp,stderr=subprocess.DEVNULL,text=True,timeout=150)
+    result = json.loads(output)
+    scripted.parse(result["command"],datetime.now(IST))
+    chat = os.environ["TELEGRAM_CHAT_ID"]
+    delivery.telegram("sendMessage",chat_id=chat,text=result["report"]+
+                      "\n\nDraft only. Edit the part and IST time in the next message, then send it back to render.")
+    delivery.telegram("sendMessage",chat_id=chat,text=result["command"])
+
+
 def process(key):
     try:
         job = lookup(key)
+        if key.startswith("draft-"):
+            write(key,stage="writing")
+            send_draft(job["topic"])
+            write(key,status="drafted",finished=int(time.time()))
+            return
         if job["status"] == "approved" and LIVE:
             if key.startswith(("chintu-","script-")):
                 if not release_window(job, int(time.time())):
@@ -197,7 +218,9 @@ def process(key):
             delivery.notify("Check Instagram before retrying. Publish result unknown: " + key)
         elif status != "posted":
             write(key, status="failed", finished=int(time.time()))
-            if LIVE and not key.startswith("sample-"):
+            if key.startswith("draft-"):
+                delivery.notify("Draft failed. Try /draft again with one concrete situation and a detail like a number or name.")
+            elif LIVE and not key.startswith("sample-"):
                 delivery.notify("Reel failed at " + (lookup(key)["stage"] or "start") + ": " + key)
     finally:
         try:
@@ -219,7 +242,7 @@ def dispatch():
             if db.execute("SELECT 1 FROM jobs WHERE status IN ('approved','publishing')").fetchone():
                 return
             job = db.execute("""SELECT id,part,status FROM jobs WHERE status IN ('queued','ready')
-                                AND (id LIKE 'script-%' OR
+                                AND (id LIKE 'script-%' OR id LIKE 'draft-%' OR
                                  (status='ready' AND (id LIKE 'early-%' OR id LIKE 'evening-%'
                                   OR id LIKE 'burst-%' OR id LIKE 'chintu-%'))
                                  OR NOT EXISTS(SELECT 1 FROM jobs WHERE status='waiting'))
@@ -492,7 +515,18 @@ def chintu_preview(part, day, digest, stream, size, renew=False):
                         None if part==1 else int(when.timestamp()))
 
 
-def offer_master(key,part,digest,stream,size,now,scheduled):
+def script_preview(metadata,digest,stream,size):
+    """Send an externally rendered script through the same timed approval gate."""
+    now = datetime.now(IST)
+    when = scripted.slot(metadata["when"],now)
+    title, caption = metadata["title"], metadata["caption"]
+    if (not 0<size<40_000_000 or not re.fullmatch("[a-f0-9]{64}",digest)
+            or not 1<=len(title)<=55 or not scripted.english(title) or not 1<=len(caption)<=650):
+        return 400,{}
+    return offer_master("script-master-"+digest[:32],1,digest,stream,size,now,when,metadata)
+
+
+def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
     comedy = key.startswith("chintu-")
     if not LOCK.acquire(blocking=False):
         return 409,{"error":"busy"}
@@ -512,7 +546,12 @@ def offer_master(key,part,digest,stream,size,now,scheduled):
                     dst.write(chunk)
                     size-=len(chunk)
             delivery.verify({"digest":digest},src)
-            if comedy:
+            if custom:
+                item, total, name, stage = custom, 1, custom["title"], "script"
+                result = inspect_video(src,custom["caption"],True,duration_range=(3,60))
+                caption = result["caption"]
+                delivery.reserve_wake(scheduled)
+            elif comedy:
                 item, total, name, stage = chintu.EPISODES[part-1], chintu.TOTAL, chintu.NAME, "chintu"
                 caption = chintu.caption(part)
                 result = inspect_video(src,caption,True,duration_range=(20,25))
@@ -814,7 +853,22 @@ def webhook(data):
     if str(msg.get("from", {}).get("id")) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return
     text = msg.get("text", "").strip()
-    if text == "/status":
+    if text == "/week":
+        text = ig_week.summary(week())
+        while len(text)>3900:
+            split = text.rindex("\n",0,3900)
+            delivery.notify(text[:split])
+            text = text[split+1:]
+        delivery.notify(text)
+    elif text=="/draft" or text.startswith("/draft "):
+        idea = text[6:].strip()
+        if not 1<=len(idea)<=600:
+            delivery.notify("Use /draft and a short idea, e.g. /draft Chintu submits the wrong one of 3 final PDFs.")
+            return
+        code, _ = enqueue(f"draft-{int(data['update_id'])}",{"topic":idea})
+        if code==202:
+            delivery.notify("Writing your script and scoring three hooks. This is a draft only.")
+    elif text == "/status":
         with database() as db:
             upcoming = db.execute("""SELECT run_day AS day,part,status,deadline FROM advance
                                      WHERE claimed=0 AND run_day>=? ORDER BY run_day""",
@@ -872,9 +926,16 @@ def webhook(data):
         if code == 202:
             delivery.notify("Topic queued. A preview will follow when your Reel is ready.")
     elif text.startswith("/"):
-        delivery.notify("Use /status to see recent Reels. Use /script to schedule your own script and part.\n"
+        delivery.notify("Use /week for the IST calendar, /draft TOPIC for a script or /status for recent Reels.\n"
+                        "Use /script to schedule your own script and part.\n"
                         "Send a topic in Hindi or English:\n"
                         "/reel How does Wi-Fi work?\nOptional: | 30 | explainer | swara")
+
+
+def week():
+    with database() as db:
+        db.execute("BEGIN")
+        return ig_week.calendar(db,datetime.now(IST))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -907,6 +968,12 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(token.encode(), expected.encode()):
                 return self.reply(403, {})
             size = int(self.headers.get("Content-Length", "0"))
+            if LIVE and self.path=="/script-preview":
+                try:
+                    metadata = json.loads(self.headers["Script-Metadata"])
+                    return self.reply(*script_preview(metadata,self.headers["Digest-Sha256"],self.rfile,size))
+                except (OSError,subprocess.SubprocessError) as exc:
+                    return self.reply(502,{"error":type(exc).__name__})
             if LIVE and self.path=="/evening-preview":
                 try:
                     return self.reply(*evening_preview(int(self.headers["Part"]),self.headers["Day"],
@@ -926,6 +993,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size) or b"{}")
             if self.path == "/check-cron":
                 return self.reply(200, {"ready": True})
+            if self.path == "/week":
+                return self.reply(200, {"rows":week()})
             if self.path == "/series-sample":
                 return self.reply(*series_sample())
             if LIVE and self.path == "/move-to-today":

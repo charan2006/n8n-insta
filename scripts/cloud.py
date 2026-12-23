@@ -98,6 +98,26 @@ def admin(domain, route, **body):
     return manage.api("https://" + domain + "/" + route, {"Authorization": "Bearer " + key}, body)
 
 
+def demo_review(domain,day):
+    import requests
+    sys.path.insert(0,str(manage.ROOT/"cloud"))
+    import server
+    folder = manage.ROOT/"data/work/ig-demo"
+    video = folder/"short.mp4"
+    title = json.loads((folder/"draft.json").read_text())["draft"]["title"]
+    caption = (folder/"instagram.txt").read_text().strip()
+    result = server.inspect_video(video,caption,True,duration_range=(20,25))
+    key = (manage.ROOT/"data/cloud-control.key").read_text().strip()
+    metadata = dict(title=title,caption=caption,when=day+" 17:00")
+    headers = {"Authorization":"Bearer "+key,"Script-Metadata":json.dumps(metadata),
+               "Digest-Sha256":result["digest"],"Content-Type":"video/mp4"}
+    with video.open("rb") as src:
+        response = requests.post("https://"+domain+"/script-preview",headers=headers,data=src,
+                                 timeout=180,allow_redirects=False)
+    response.raise_for_status()
+    return response.json()
+
+
 def webhook(domain, enable):
     manage.idle()
     cfg = manage.config()
@@ -129,7 +149,7 @@ def webhook(domain, enable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("domain")
-    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime","chintu-review"])
+    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime","chintu-review","week","demo-review"])
     parser.add_argument("--part",type=int)
     parser.add_argument("--day")
     parser.add_argument("--renew",action="store_true",help="Request a fresh review of an expired Chintu launch")
@@ -142,6 +162,10 @@ if __name__ == "__main__":
         parser.error("Expected a Railway service hostname")
     if args.action in ("attach", "detach"):
         webhook(args.domain, args.action == "attach")
+    elif args.action=="demo-review":
+        if not args.day:
+            parser.error("Supply --day YYYY-MM-DD for the 17:00 IST demo review")
+        print(json.dumps(demo_review(args.domain,args.day)))
     elif args.action=="evening-review":
         if not args.part or not 1<=args.part<=5:
             parser.error("Supply --part 1–5")

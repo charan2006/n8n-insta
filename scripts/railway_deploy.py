@@ -23,6 +23,15 @@ def bundle(target):
     (target/"art").mkdir()
     for path in (ROOT/"cloud/art").glob("*.png"):
         shutil.copyfile(path,target/"art"/path.name)
+    ig = ROOT/"vendor/instagram-agent-skill"
+    (target/"skills").mkdir()
+    shutil.copyfile(ig/"LICENSE",target/"skills/LICENSE")
+    for skill in ("ig-reel","ig-human","ig-plan"):
+        dest = target/"skills"/skill
+        dest.mkdir()
+        for path in (ig/"skills"/skill).iterdir():
+            if path.is_file() and not path.is_symlink() and path.suffix in {".py",".json",".md"}:
+                shutil.copyfile(path,dest/path.name)
     docker = (SOURCE / "Dockerfile").read_text().split("EXPOSE 8765")[0]
     # Railway's Docker builder only allows cache mounts, not stage bind mounts.
     docker = docker.replace("RUN --mount=type=bind,from=wheels,source=/wheels,target=/wheels ",
