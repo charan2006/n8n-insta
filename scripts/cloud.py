@@ -98,17 +98,30 @@ def admin(domain, route, **body):
     return manage.api("https://" + domain + "/" + route, {"Authorization": "Bearer " + key}, body)
 
 
-def demo_review(domain,day):
+def demo_review(domain,day,story=False):
     import requests
     sys.path.insert(0,str(manage.ROOT/"cloud"))
     import server
-    folder = manage.ROOT/"data/work/ig-demo"
+    if story:
+        import stories
+        date = datetime.fromisoformat(day).date()
+        film = stories.launch(date)
+        if not film:
+            raise ValueError("Not a launch date")
+        folder = manage.ROOT/"data/work/story-films"/str(film["film"]+1)
+        meta = json.loads((folder/"metadata.json").read_text())
+        if meta["script"]!=film:
+            raise ValueError("Master does not match this day's story")
+        result = server.qc(folder)
+        metadata = dict(title=film["title"],caption=film["caption"],when=day+" 15:00",anthology=True)
+    else:
+        folder = manage.ROOT/"data/work/ig-demo"
+        title = json.loads((folder/"draft.json").read_text())["draft"]["title"]
+        caption = (folder/"instagram.txt").read_text().strip()
+        result = server.inspect_video(folder/"short.mp4",caption,True,duration_range=(20,25))
+        metadata = dict(title=title,caption=caption,when=day+" 17:00")
     video = folder/"short.mp4"
-    title = json.loads((folder/"draft.json").read_text())["draft"]["title"]
-    caption = (folder/"instagram.txt").read_text().strip()
-    result = server.inspect_video(video,caption,True,duration_range=(20,25))
     key = (manage.ROOT/"data/cloud-control.key").read_text().strip()
-    metadata = dict(title=title,caption=caption,when=day+" 17:00")
     headers = {"Authorization":"Bearer "+key,"Script-Metadata":json.dumps(metadata),
                "Digest-Sha256":result["digest"],"Content-Type":"video/mp4"}
     with video.open("rb") as src:
@@ -149,7 +162,7 @@ def webhook(domain, enable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("domain")
-    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime","chintu-review","week","demo-review"])
+    parser.add_argument("action", choices=["preflight", "test", "status", "review-test", "attach", "detach", "advance","evening-review","burst-review","burst-retime","chintu-review","week","demo-review","story-review"])
     parser.add_argument("--part",type=int)
     parser.add_argument("--day")
     parser.add_argument("--renew",action="store_true",help="Request a fresh review of an expired Chintu launch")
@@ -162,6 +175,12 @@ if __name__ == "__main__":
         parser.error("Expected a Railway service hostname")
     if args.action in ("attach", "detach"):
         webhook(args.domain, args.action == "attach")
+    elif args.action=="story-review":
+        sys.path.insert(0,str(manage.ROOT/"cloud"))
+        import stories
+        days = [args.day] if args.day else [(stories.START+timedelta(days=i)).isoformat() for i in range(len(stories.FILMS))]
+        for day in days:
+            print(day,json.dumps(demo_review(args.domain,day,True)),flush=True)
     elif args.action=="demo-review":
         if not args.day:
             parser.error("Supply --day YYYY-MM-DD for the 17:00 IST demo review")

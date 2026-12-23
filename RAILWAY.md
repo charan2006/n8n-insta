@@ -4,9 +4,40 @@
 
 Open the private Telegram bot. **08:00 IST** starts the morning show. The evening show renders at **18:30 IST** and releases approved videos at **19:00 IST**. Instagram processing takes additional time. Tap **Post to Instagram** or **Post now instead** to publish the exact reviewed file immediately. A dated approval schedules it. **Reject** or no decision within 90 minutes prevents publication of that preview. If a publish result is uncertain, check Instagram before submitting the topic again.
 
+### Three O'Clock Stories · 15:00 IST daily
+
+An independent, approval-only anthology, starting December 23, 2026. Each episode has a self-contained story, a new cast, Hindi voiceover, English captions and a closing question. The first seven episodes have hand-directed blocking. Future days use the configured Gemini model for a seven-shot screenplay, with a rotating brief, a recent-cast exclusion list and a new visual seed. The renderer draws the actors, props, sets, cuts and captions locally in the cloud worker. No external video-generation subscription is needed.
+
+**Private Telegram examples**
+
+```text
+/story A grandmother enters her first race | comic
+/reel How a kite stays in the air | 25 | explainer | swara | paper
+/style neon
+/styles
+```
+
+- `/story` and `/reel` request a private preview. Approving that preview posts immediately. `/style NAME` saves a one-use selection for the next custom video without an inline style. `/style auto` clears it. An inline style applies only to that request. `/draft` writes text only; it doesn't use up the style.
+- `/script 1 | tomorrow 16:10 | The Last Bus | retro` followed by dialogue schedules exact spoken lines. `Narrator:`, `Chintu:`, `Bot:` and `Teacher:` are voice slots. The new director casts original characters. The title and time are editable before submitting.
+- `/styles` lists the seven edit families: `cinema` (tracking and iris cuts), `comic` (impact frames and speed lines), `snow` (stepped motion and light fades), `masala` (crash zooms and confetti), `neon` (rain and light streaks), `paper` (layered silhouettes and wipes), `retro` (grain and shutters). Automatic custom generation avoids the six most recent edit selections. The 15:00 rotation uses all seven styles each week in a shuffled order after launch. Each new tutorial render varies the presenters and edit, too.
+
+**Operations.** Supabase's existing hourly `reel-factory-expire` maintenance wake calls `/expire` at minute 15 UTC. Its 11:45 IST run queues a new episode, with catch-up checks at 12:45, 13:45 and 14:45. Each date has a single durable `script-story-YYYY-MM-DD` key. The worker creates a preview unless a master already occupies that date. A successful render reserves a `/script-release` wake for 15:00 with the standard retry window. This uses the `scripts` wake table documented below. The owner must approve the exact Telegram message before 15:00; rejection or expiry skips that day. A restart or duplicate request cannot replace an existing decision.
+
+To export the launch week from the project root:
+
+```sh
+mkdir -p data/work/story-films
+docker run --rm --memory=425m -v "$PWD/cloud:/show:ro" -v "$PWD/vendor/purffle-shorts:/src:ro" \
+  -v "$PWD/scripts/story_export.py:/export.py:ro" -v "$PWD/data/work/story-films:/work" \
+  -e PYTHONPATH=/src:/show -e OPENBLAS_NUM_THREADS=1 -e STUDIO3D_LOW_MEMORY=1 -e FPS=30 \
+  -e LANGUAGE=hi --entrypoint python reel-factory-purffle:local -u /export.py
+```
+
+Append `--preview` for contact sheets, or episode numbers to render a subset. `python3 scripts/cloud.py "$HOST" story-review --day 2026-12-23` checks and uploads one launch master for its private decision. Omit the day to offer all seven before the first deadline. The morning, evening and Chintu slots use their own keys.
+
 ### Instagram drafts and weekly plan
 
-- `/draft Chintu sends the wrong one of three final PDFs. Show one better filename.` returns a scored English script, timed screen cues and an editable `/script` message with Hindi dialogue and English captions. The example time is a placeholder. Edit it and send the message back to request a render. Review the resulting video separately.
+- `/draft An old man gets his childhood kite back.` returns a scored English script, timed screen cues and an editable `/script` message with Hindi dialogue and English captions. The example time is a placeholder. Edit it and send the message back to request a render. Review the resulting video separately.
 - `/week` reads the current seven-day IST calendar, including advance decisions and the independently scheduled comedy and custom Reels. **Scheduled** means already approved. **Review** means an open decision. **Day-of review** and **18:30 review** are projections. Use `/status` for published links.
 - For a downloadable snapshot, run `python3 scripts/ig_export.py "$HOST"` (Pillow) for PNG and CSV, or `python3 scripts/cloud.py "$HOST" week` for JSON.
 
@@ -38,7 +69,7 @@ Chintu: My deadline is in five minutes!
 
 - One video per message. `3` and `3/7` are both valid. Each submission has its own review card. Telegram retries of the same update are deduplicated.
 - Use `today`, `tomorrow` or `YYYY-MM-DD` followed by a time in IST. A time alone means today. Allow enough time for rendering, queuing and review. The card expires at the selected time. Even Part 1 waits for its specified time. **Schedule** approves the reviewed file; rejection or no response skips it.
-- Provide an English title (55 characters max) and up to 90 spoken words in 14 short lines. Long narration is split at word boundaries. Plain lines use Chintu's voice. Optional `Chintu:`, `Bot:` and `Teacher:` labels direct the cast. Hindi in Devanagari gets automatic English subtitles unless supplied after `|`. English uses the submitted wording. The video runs to the dialogue length, up to 60 seconds.
+- Provide an English title (55 characters max) and up to 90 spoken words in 14 short lines. Long narration is split at word boundaries. Plain lines use the first voice. Hindi in Devanagari gets automatic English subtitles unless supplied after `|`. English uses the submitted wording. The video runs to the dialogue length, up to 60 seconds.
 - The worker stores the script and release time on its persistent volume. It registers just the Unix minute in the service-only Supabase `reel_factory_wakes` table before sending the preview. Run `python3 scripts/cloud_schedule.py scripts --domain "$HOST"` once to install the table and `reel-factory-scripts` job. The database checks locally each minute; `/script-release` wakes Railway only at reserved times and 2, 5 and 15 minutes later. The worker checks approval, time and file hash. Expired jobs cannot enter the publication queue.
 
 ### Evening series

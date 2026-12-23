@@ -1,6 +1,20 @@
 # @techwithus2025 · December 23–29, 2026 · IST
 
-**The week’s question:** Can you explain it without the bot? Start with Chintu cutting corners and end with him explaining a stack from memory. The live status for each Reel is in `/week`. All scheduled times are IST. Each new preview needs its own Telegram approval.
+The live status for each Reel is in `/week`. All scheduled times are IST. Each new preview needs its own Telegram approval.
+
+## Three O'Clock Stories · 15:00 daily
+
+| Day | Film | Editing style | Story |
+|---|---|---|---|
+| Wed 23 | The Bun Thief | cinema | Rafiq chases a dog stealing breakfast and discovers three reasons to forgive him. |
+| Thu 24 | One Step Short | comic | A sprinter turns around one step from gold. |
+| Fri 25 | The Missing Star | snow | A boy takes the Christmas star to the street's only dark window. |
+| Sat 26 | The Wedding Ransom | masala | The wedding shoe thief refuses cash but accepts a banana. |
+| Sun 27 | Two Umbrellas | neon | A soaked stranger has a perfectly good umbrella in his bag. |
+| Mon 28 | The Cut String | paper | A lost kite finds the most unlikely teammate. |
+| Tue 29 | The First Ticket | retro | Leela's first passenger buys a ticket to nowhere. |
+
+## Other scheduled shows
 
 | Date | 08:00 · practical AI | 17:00 · Chintu & Bot | 19:00 · daily life |
 |---|---|---|---|

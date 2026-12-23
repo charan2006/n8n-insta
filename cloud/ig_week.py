@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import chintu
 import episodes
 import evenings
+import stories
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -52,6 +53,12 @@ def calendar(db, now):
     for i in range(7):
         day = start+timedelta(days=i)
         tag = day.date().isoformat()
+        if day.date()>=stories.START and not db.execute("SELECT 1 FROM jobs WHERE id=?",
+                                                        ("script-story-"+tag,)).fetchone():
+            item=stories.launch(day.date())
+            title=item["title"] if item else "New short story"
+            add(day.replace(hour=15),title+" · "+stories.daily_style(day.date()),
+                "day-of review" if day.replace(hour=15)>now else "skipped")
         morning = db.execute("SELECT * FROM jobs WHERE id=?",("daily-"+tag,)).fetchone()
         advance = db.execute("SELECT * FROM advance WHERE run_day=? AND claimed=0",(tag,)).fetchone()
         if morning:

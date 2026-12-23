@@ -79,7 +79,7 @@ def soundtrack(path, seconds, seed, starts):
     return path
 
 
-def produce(settings, number, parts, part, folder, progress=print):
+def produce(settings, number, parts, part, folder, progress=print, *, edit=None,key=None):
     name, theme, _ = concept(number)
     if theme=="paper":
         from paper import Paper as Stage
@@ -90,15 +90,24 @@ def produce(settings, number, parts, part, folder, progress=print):
     folder.mkdir(exist_ok=True, parents=True)
     progress("voice")
     voice, seconds, starts, chunks, mouth, voices = record(item, settings, folder, solo=theme=="paper")
-    music = soundtrack(folder/"score.wav", seconds, number if number>=0 else 100-number, starts)
+    from stories import identity
+    seed=identity(key) if key else number if number>=0 else 100-number
+    music = soundtrack(folder/"score.wav",seconds,seed,starts)
     events = sfx.events_for(scene_starts=starts[1:], hook=True)
     if theme=="paper":
         events.extend((starts[2]+i*.6,"pop") for i in range(len(item["rows"])))
     fx = sfx.track(events, seconds, folder/"effects.wav")
     audio = mix_audio(replace(settings, music_volume=.14), voice, seconds, music, folder, fx)
     progress("render")
-    encode(folder/"short.mp4", settings, seconds, audio,
-           lambda: Stage(name, theme, item, part, starts, seconds, mouth, chunks), progress)
+    def director():
+        stage=Stage(name,theme,item,part,starts,seconds,mouth,chunks)
+        if edit:
+            stage.edit=edit
+            stage.seed=seed
+            if hasattr(stage,"g"):
+                stage.g.look=seed
+        return stage
+    encode(folder/"short.mp4",settings,seconds,audio,director,progress)
     progress("check")
     (folder/"captions.srt").write_text(srt(chunks))
     meta = dict(voice="edge:"+voices, title=item["title"], animation_engine="Studio3D", caption_language="en",

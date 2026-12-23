@@ -64,6 +64,12 @@ def preview(job, video):
         buttons[0][0]["text"] = "✅ Schedule · "+when+" IST"
         caption = (f"🎬 {when} IST · {job['seconds']:.1f}s · 1080×1920\n\n{job['caption']}\n\n"
                    "Approve before the slot. Reject or no response skips this video.")
+        if job["id"].startswith("script-story-"):
+            caption = "3 PM STORY · "+job["topic"][:120]+"\n"+caption
+        elif job.get("edit"):
+            caption = "Edit: "+job["edit"]+"\n"+caption
+    elif job["id"].startswith(("manual-","tale-")) and job.get("edit"):
+        caption = f"🎬 {job['edit']} · {job['seconds']:.1f}s · 1080×1920\n\n{job['caption']}\n\nReview within 90 minutes."
     elif job["id"].startswith("chintu-"):
         zone = ZoneInfo("Asia/Kolkata")
         by = datetime.fromtimestamp(job["deadline"],zone).strftime("%d %b %H:%M")

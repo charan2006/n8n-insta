@@ -635,17 +635,105 @@ class ApprovalTest(unittest.TestCase):
             self.assertTrue(offer()[1]["duplicate"])
             wake.assert_called_once_with(review["scheduled_at"])
         rows = server.week()
-        self.assertEqual(len(rows),15)
-        self.assertEqual(rows[3]["status"],"review")
-        self.assertIn("The Stack Test",rows[3]["title"])
-        self.assertIn("AI Kitchen 1/5",rows[-4]["title"])
-        self.assertIn("Room Remix 1/5",rows[-3]["title"])
+        offered=[r for r in rows if r["when"]==review["scheduled_at"]]
+        self.assertEqual(len(offered),1)
+        self.assertEqual(offered[0]["status"],"review")
+        self.assertIn("The Stack Test",offered[0]["title"])
+        self.assertEqual(sum("AI Kitchen 1/5" in r["title"] for r in rows),1)
+        self.assertEqual(sum("Room Remix 1/5" in r["title"] for r in rows),1)
         self.assertIsNone(server.lookup(review["id"])["decision"])
         self.assertIn("rejected",server.decide_timed(review["id"],"reject",555))
         self.assertIn("no longer",server.decide_timed(review["id"],"approve",555))
         with patch.object(server.time,"time",return_value=review["scheduled_at"]):
             self.assertEqual(server.timed_release("script-%")[0],200)
         self.graph.assert_not_called()
+
+    def test_story_rotation_and_telegram_edit(self):
+        import stories
+        with patch.object(server,"dispatch"):
+            for n in range(7):
+                server.enqueue(f"manual-{n}",{"topic":"A birthday"})
+            jobs=[server.lookup(f"manual-{n}") for n in range(7)]
+            self.assertEqual({job["edit"] for job in jobs},set(stories.STYLES))
+            payload={"from":{"id":123},"chat":{"id":123},"text":"/story Runaway umbrella | neon"}
+            server.webhook(dict(message=payload,update_id=33))
+            self.assertEqual(server.lookup("tale-33")["edit"],"neon")
+            payload["text"]="/script 4 | tomorrow 17:30 | Last Train | retro\nI ran."
+            server.webhook(dict(message=payload,update_id=34))
+            job=server.lookup("script-34")
+            self.assertEqual(job["edit"],"retro")
+            self.assertEqual(json.loads(job["script"])["lines"][0][1],"I ran.")
+            payload["text"]="/story A kite | invalid"
+            server.webhook(dict(message=payload,update_id=35))
+            self.assertFalse(server.lookup("tale-35"))
+            payload["text"]="/style masala"
+            server.webhook(dict(message=payload,update_id=36))
+            server.enqueue("draft-37",dict(topic="Outline"))
+            payload["text"]="/story A missing ring"
+            server.webhook(dict(message=payload,update_id=38))
+            self.assertEqual(server.lookup("tale-38")["edit"],"masala")
+            server.webhook(dict(message=payload,update_id=39))
+            self.assertNotEqual(server.lookup("tale-39")["edit"],"masala")
+        styles=[stories.daily_style(stories.START+timedelta(days=i)) for i in range(35)]
+        for i in range(0,35,7):
+            self.assertEqual(set(styles[i:i+7]),set(stories.STYLES))
+        self.assertTrue(all(a!=b for a,b in zip(styles,styles[1:])))
+        choices=stories.casting(dict(id="tale-1"))
+        new=stories.casting(dict(id="tale-2",avoid=[" and ".join(choices)]))
+        self.assertFalse(set(choices).intersection(new))
+        self.graph.assert_not_called()
+
+    def test_story_daily_snapshot_retry_and_unanswered_expiry(self):
+        day=datetime(2027,1,1,11,45,tzinfo=server.IST)
+        stamp=int(day.replace(hour=15,minute=0).timestamp())
+        with patch.object(server,"dispatch"):
+            for hour in (8,10,15,23):
+                self.assertTrue(server.hourly(day.replace(hour=hour))[1]["story"]["outside_window"])
+            info=server.hourly(day)[1]["story"]
+            self.assertTrue(server.hourly(day+timedelta(hours=1))[1]["story"]["duplicate"])
+        key=info["id"]
+        self.assertEqual(server.lookup(key)["scheduled_at"],stamp)
+        self.assertEqual(server.series_slot()["part"],1)
+        self.assertEqual(server.evening_slot(day)["part"],1)
+        with server.database() as db:
+            rows=server.ig_week.calendar(db,day)
+        self.assertEqual(sum(r["when"]==stamp for r in rows),1)
+        self.assertEqual(len(rows),21)
+        server.write(key,status="offered",message=240,deadline=stamp)
+        with patch.object(server.time,"time",return_value=stamp):
+            self.assertIn("no longer",server.decide_timed(key,"approve",240))
+            server.timed_release("script-%")
+            self.assertEqual(server.lookup(key)["status"],"expired")
+        self.graph.assert_not_called()
+
+    def test_story_launch_upload_owns_day_and_cannot_post_before_three(self):
+        import stories
+        day=datetime(2026,12,23,11,30,tzinfo=server.IST)
+        film=stories.launch(day.date())
+        data=b"original film"
+        digest=hashlib.sha256(data).hexdigest()
+        meta=dict(when="2026-12-23 15:00",title=film["title"],caption=film["caption"],anthology=True)
+        with patch.object(server,"datetime",wraps=datetime) as clock, \
+             patch.object(server.time,"time",return_value=day.timestamp()), \
+             patch.object(server,"inspect_video",return_value=dict(digest=digest,seconds=21,
+                          caption=meta["caption"],bytes=len(data))),patch.object(delivery,"reserve_wake") as wake:
+            clock.now.return_value=day
+            delivery.telegram.return_value=dict(message_id=222)
+            code,info=server.script_preview(meta,digest,io.BytesIO(data),len(data))
+            self.assertEqual(code,201)
+            self.assertTrue(server.story_daily(day)[1]["duplicate"])
+            self.assertEqual(server.lookup(info["id"])["status"],"offered")
+            wake.assert_called_once_with(info["scheduled_at"])
+            self.assertIn("scheduled",server.decide_timed(info["id"],"approve",222))
+            self.assertEqual(server.timed_release("script-%")[0],200)
+            self.graph.assert_not_called()
+        with patch.object(server.time,"time",return_value=info["scheduled_at"]):
+            self.assertEqual(server.timed_release("script-%")[0],202)
+            self.assertTrue(server.LOCK.acquire(timeout=5))
+            server.LOCK.release()
+            self.assertEqual(server.lookup(info["id"])["status"],"posted")
+            self.assertEqual(server.timed_release("script-%")[0],200)
+            self.assertEqual(self.graph.call_count,4)
 
     def test_script_part_exact_dialogue_time_and_command_access(self):
         now = datetime(2026,12,31,22,30,tzinfo=server.IST)

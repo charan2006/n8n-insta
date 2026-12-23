@@ -415,6 +415,9 @@ class Stage:
                 active=max((j for j,w in enumerate(c.words) if w.start<=t),default=0)
                 stamp(im,subtitle(tuple(w.text for w in c.words),active,self.ink,self.pop),515,1405)
                 break
+        if getattr(self,"edit",None):
+            from story_art import optics
+            return optics(im,self.edit,scene,t,local,u,self.seed,panels=True)
         if scene and local<.26:
             # A short coloured wipe hides the cut between camera scales.
             v=local/.26

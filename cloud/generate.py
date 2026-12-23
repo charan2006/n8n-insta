@@ -27,8 +27,19 @@ def main():
             reported = time.monotonic()
 
     if job.get("script"):
-        from scripted_render import produce
-        produce(job, settings, progress)
+        import scripted
+        import stories
+        from story_render import produce
+        item = scripted.captions(json.loads(job["script"]),settings)
+        produce(job,settings,progress,stories.from_script(job,item))
+        return
+
+    if job["id"].startswith(("script-story-","tale-","manual-")):
+        import stories
+        from datetime import date
+        from story_render import produce
+        item = stories.launch(date.fromisoformat(job["id"][-10:])) if job["id"].startswith("script-story-") else None
+        produce(job,settings,progress,item)
         return
 
     if job.get("part"):
@@ -45,7 +56,8 @@ def main():
                 progress(value, 0, "")
             else:
                 progress("render", 72+20*value, "")
-        produce(settings, job["series_no"], parts, job["part"], Path.cwd(), update)
+        produce(settings, job["series_no"], parts, job["part"], Path.cwd(), update,
+                edit=job.get("edit"),key=job["id"])
         return
 
     from purffle_shorts.pipeline import Studio

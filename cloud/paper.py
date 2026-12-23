@@ -166,6 +166,14 @@ class Paper:
         self.card_key=None
 
     def presenter(self,t,scene,local):
+        if getattr(self,"edit",None):
+            from story_cast import person
+            rig=Image.new("RGBA",(600,760))
+            role=("woman","driver","grandma","braid","girl")[self.seed%5]
+            level=float(self.mouth[min(int(t*30),len(self.mouth)-1)])
+            person(ImageDraw.Draw(rig),role,143,112,1.07,t,"happy",("stand","point","wave","point")[scene],
+                   seed=self.seed,mouth=level)
+            return rig
         rig=self.art["body"].copy()
         face=self.art["head"].copy()
         blink=cos((t+.38)*pi*2/3.19)>.994
@@ -233,6 +241,9 @@ class Paper:
                     d.line((x,y+44*j,x-s*(27+h),y+44*j+(j-1)*28),BLUE,9)
         d.rounded_rectangle((87,1832,959,1843),5,INK)
         d.rounded_rectangle((87,1832,98+861*t/self.times[-1],1843),5,BLUE)
+        if getattr(self,"edit",None):
+            from story_art import optics
+            return optics(im,self.edit,scene,t,local,u,self.seed,panels=True)
         return im
 
     def close(self):

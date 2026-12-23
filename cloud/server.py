@@ -26,6 +26,7 @@ import burst
 import chintu
 import scripted
 import ig_week
+import stories
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.getenv("REEL_STATE", "/state"))
@@ -62,11 +63,12 @@ def qc(folder, job=None):
     meta = json.loads((folder / "metadata.json").read_text())
     subtitles=(folder / "captions.srt").read_text()
     custom = bool(job and job.get("script"))
-    series=bool(job and job.get("part") and not custom)
+    motion=meta["animation_engine"]=="StoryMotion"
+    series=bool(job and job.get("part") and not custom and job.get("series_no") is not None)
     if series and (meta.get("part")!=job["part"] or meta.get("series")!=episodes.concept(job["series_no"])[0]
                    or not subtitles.strip()):
         raise ValueError("Series caption or continuity check failed")
-    if not (meta["animation_engine"]=="Studio3D" and meta["voice"].startswith("edge:hi-IN-")
+    if not ((meta["animation_engine"]=="Studio3D" or motion and not series) and meta["voice"].startswith("edge:hi-IN-")
             and meta["caption_language"]=="en" and not re.search("[\u0900-\u097f]",subtitles)):
         raise ValueError("Language or rendering engine")
     if custom:
@@ -78,6 +80,13 @@ def qc(folder, job=None):
                 or [c.splitlines()[-1] for c in subtitles.strip().split("\n\n")]!=[line[2] for line in actual["lines"]]):
             raise ValueError("Script or part mismatch")
         return inspect_video(video,meta["description"],True,duration_range=(3,60))
+    if motion:
+        item=meta["script"]
+        if (item["edit"] not in stories.STYLES or (job and job.get("edit")!=item["edit"])
+                or not subtitles.strip() or len(item["lines"])<5
+                or [c.splitlines()[-1] for c in subtitles.strip().split("\n\n")]!=[row[2] for row in item["lines"]]):
+            raise ValueError("Story style or captions did not match")
+        return inspect_video(video,meta["description"],True,duration_range=(15,60))
     return inspect_video(video,meta["description"],series)
 
 
@@ -109,7 +118,12 @@ def inspect_video(video,text,series, *, duration_range=(15,20.08)):
 
 def render(job):
     key = job["id"]
-    if job.get("part") and not job.get("script"):
+    if key.startswith(("tale-","manual-","script-story-")):
+        with database() as db:
+            job["avoid"]=[r[0] for r in db.execute("""SELECT topic FROM jobs WHERE id!=? AND
+                          (id LIKE 'script-story-%' OR id LIKE 'tale-%' OR id LIKE 'manual-%')
+                          ORDER BY rowid DESC LIMIT 14""",(key,))]
+    elif job.get("part") and not job.get("script"):
         with database() as db:
             row = db.execute("SELECT script FROM series WHERE number=?", (job["series_no"],)).fetchone()
         if row:
@@ -146,6 +160,9 @@ def render(job):
                 timer.cancel()
         folder = Path(tmp)
         result = qc(folder, job)
+        if key.startswith(("script-story-","tale-","manual-")):
+            item = json.loads((folder/"metadata.json").read_text())["script"]
+            result["topic"] = f"{item['title']} · {item['cast']} · {item['edit']}"
         shutil.copyfile(folder / "short.mp4", STATE / f"{key}.mp4")
         write(key, **result, stage="qc", finished=int(time.time()))
 
@@ -190,14 +207,15 @@ def process(key):
                 write(key, stage="instagram")
             delivery.publish(job, STATE / f"{key}.mp4", write)
             return
-        if job.get("script") and time.time()>=job["scheduled_at"]:
+        timed = key.startswith("script-")
+        if timed and time.time()>=job["scheduled_at"]:
             write(key,status="expired")
             delivery.notify("Missed the slot before rendering. Send a later time: "+job["topic"])
             return
         if job["status"] != "tested":
             render(job)
         if LIVE and not key.startswith("sample-"):
-            if job.get("script"):
+            if timed:
                 if time.time()>=job["scheduled_at"]:
                     write(key,status="expired")
                     delivery.notify("Render missed its review window. Send a later time: "+job["topic"])
@@ -207,7 +225,7 @@ def process(key):
             write(key, stage="preview")
             msg = delivery.preview(lookup(key), STATE / f"{key}.mp4")
             write(key, status="offered" if key.startswith(("evening-","script-")) else "waiting",
-                  message=msg["message_id"], deadline=job["scheduled_at"] if job.get("script") else msg["date"] + 5400)
+                  message=msg["message_id"], deadline=job["scheduled_at"] if timed else msg["date"] + 5400)
         else:
             write(key, status="tested")
     except Exception as exc:
@@ -287,9 +305,15 @@ def enqueue(key, data):
                 return 409, {"error": "busy"}
             for row in db.execute("SELECT id FROM jobs WHERE status='tested'"):
                 (STATE / f"{row['id']}.mp4").unlink(missing_ok=True)
-        db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part,script,scheduled_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
-                         data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at")))
+        requested = data.get("edit")
+        if not requested and (key.startswith(("manual-","tale-")) or data.get("script")):
+            selection = db.execute("DELETE FROM next_edit WHERE id=1 RETURNING edit").fetchone()
+            if selection:
+                requested=selection[0]
+        edit = None if key.startswith("draft-") else stories.choose_edit(db,key,requested)
+        db.execute("""INSERT INTO jobs(id,topic,duration,voice,style,status,created,series_no,part,script,scheduled_at,edit)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (key,topic,duration,voice,style,"queued",int(time.time()),
+                         data.get("series_no"),data.get("part"),data.get("script"),data.get("scheduled_at"),edit))
     dispatch()
     return 202, {"id": key}
 
@@ -523,7 +547,15 @@ def script_preview(metadata,digest,stream,size):
     if (not 0<size<40_000_000 or not re.fullmatch("[a-f0-9]{64}",digest)
             or not 1<=len(title)<=55 or not scripted.english(title) or not 1<=len(caption)<=650):
         return 400,{}
-    return offer_master("script-master-"+digest[:32],1,digest,stream,size,now,when,metadata)
+    if metadata.get("anthology"):
+        slot = datetime.fromtimestamp(when,IST)
+        film = stories.launch(slot.date())
+        if (not film or (slot.hour,slot.minute)!=(15,0) or title!=film["title"] or caption!=film["caption"]):
+            return 400,{}
+        key = "script-story-"+slot.date().isoformat()
+        return offer_master(key,1,digest,stream,size,now,when,film)
+    return offer_master("script-master-"+digest[:32],1,digest,stream,size,now,when,
+                        dict(title=title,caption=caption))
 
 
 def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
@@ -567,13 +599,15 @@ def offer_master(key,part,digest,stream,size,now,scheduled,custom=None):
         if scheduled is None:
             midnight = now.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1)
             deadline = int(min(now+timedelta(minutes=90),midnight).timestamp())
-        msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=total,
+        edit = custom.get("edit") if custom else None
+        topic = f"{name} · {custom['cast']} · {edit}" if edit else f"{name} · Part {part}/{total}"
+        msg=delivery.preview(dict(result,id=key,caption=caption,part=part,total=total,topic=topic,edit=edit,
                                   title=item["title"],burst_at=scheduled,scheduled_at=scheduled,deadline=deadline),video)
         with database() as db:
             db.execute("""INSERT INTO jobs(id,topic,series_no,part,status,created,stage,caption,digest,
-                        bytes,seconds,message,deadline,scheduled_at) VALUES(?,?,0,?,'offered',?,?,?,?,?,?,?,?,?)""",
-                       (key,f"{name} · Part {part}/{total}",part,int(now.timestamp()),stage,caption,
-                        result["digest"],result["bytes"],result["seconds"],msg["message_id"],deadline,scheduled))
+                        bytes,seconds,message,deadline,scheduled_at,edit) VALUES(?,?,0,?,'offered',?,?,?,?,?,?,?,?,?,?)""",
+                       (key,topic,part,int(now.timestamp()),stage,caption,
+                        result["digest"],result["bytes"],result["seconds"],msg["message_id"],deadline,scheduled,edit))
         return 201,{"id":key,"part":part,"message":msg["message_id"],"scheduled_at":scheduled,
                     "deadline":deadline,"buttons":bool(msg.get("reply_markup"))}
     except Exception:
@@ -628,6 +662,26 @@ def timed_release(pattern):
 
 def chintu_release():
     return timed_release("chintu-s1-p%")
+
+
+def story_daily(now=None):
+    """One dated slot. Uploads, cron retries and restarts share the same id."""
+    now=now or datetime.now(IST)
+    day=now.date()
+    if day<stories.START or not 11<=now.hour<15:
+        return 200,{"outside_window":True}
+    slot=now.replace(hour=15,minute=0,second=0,microsecond=0)
+    film=stories.launch(day)
+    return enqueue("script-story-"+day.isoformat(),dict(topic=film["title"] if film else stories.brief(day),
+                   duration=22,part=1,scheduled_at=int(slot.timestamp()),style="story",
+                   edit=stories.daily_style(day)))
+
+
+def hourly(now=None):
+    """Reuse the hourly :15 UTC maintenance wake; the first midday check is 11:45 IST."""
+    dispatch()
+    _,story=story_daily(now)
+    return 200,{"story":story}
 
 
 def decide_burst(key, action, message, now=None):
@@ -853,7 +907,20 @@ def webhook(data):
     if str(msg.get("from", {}).get("id")) != owner or str(msg.get("chat", {}).get("id")) != owner:
         return
     text = msg.get("text", "").strip()
-    if text == "/week":
+    if text in ("/style","/styles","/story"):
+        delivery.notify(stories.HELP)
+    elif text.startswith("/style "):
+        edit=text[7:].strip().lower()
+        if edit not in stories.STYLES and edit!="auto":
+            delivery.notify(stories.HELP)
+            return
+        with database() as db:
+            db.execute("DELETE FROM next_edit")
+            if edit!="auto":
+                db.execute("INSERT INTO next_edit VALUES(1,?)",(edit,))
+        delivery.notify("Automatic editing restored." if edit=="auto" else
+                        f"Next custom video: {edit}. Applies once to /story, /script or /reel without an inline style.")
+    elif text == "/week":
         text = ig_week.summary(week())
         while len(text)>3900:
             split = text.rindex("\n",0,3900)
@@ -863,7 +930,7 @@ def webhook(data):
     elif text=="/draft" or text.startswith("/draft "):
         idea = text[6:].strip()
         if not 1<=len(idea)<=600:
-            delivery.notify("Use /draft and a short idea, e.g. /draft Chintu submits the wrong one of 3 final PDFs.")
+            delivery.notify("Use /draft and a short idea, e.g. /draft A missing kite brings two neighbours together.")
             return
         code, _ = enqueue(f"draft-{int(data['update_id'])}",{"topic":idea})
         if code==202:
@@ -907,27 +974,35 @@ def webhook(data):
             return
         if code==202:
             slot = datetime.fromtimestamp(params["scheduled_at"],IST).strftime("%d %b %Y, %H:%M")
-            delivery.notify(f"Queued {params['topic']} for {slot} IST. Approve the video before then to publish.")
-    elif text.startswith("/reel ") and 1 <= len(text[6:].strip()) <= 600:
-        parts = [p.strip() for p in text[6:].split("|")]
-        params = {"topic": parts[0]}
+            delivery.notify(f"Queued {params['topic']} · {lookup(key)['edit']} for {slot} IST. Approve the video before then to publish.")
+    elif text.startswith(("/story ","/reel ")):
+        narrative = text.startswith("/story ")
+        parts = [p.strip() for p in text.partition(" ")[2].split("|")]
+        params = {"topic":parts[0],"style":"story" if narrative else "explainer","duration":22 if narrative else 30}
         for setting in parts[1:]:
+            setting=setting.lower()
             if setting in ("madhur", "swara"):
                 params["voice"] = "hi-IN-" + setting.title() + "Neural"
-            elif setting.isdigit():
+            elif setting in stories.STYLES:
+                params["edit"]=setting
+            elif setting.isdecimal() and len(setting)<=3:
                 params["duration"] = int(setting)
+            elif narrative:
+                delivery.notify(stories.HELP)
+                return
             else:
                 params["style"] = setting
         try:
-            code, _ = enqueue(f"manual-{int(data['update_id'])}", params)
+            key = ("tale-" if narrative else "manual-")+str(int(data["update_id"]))
+            code, _ = enqueue(key, params)
         except ValueError:
-            delivery.notify("Try /reel How does Wi-Fi work? | 30 | explainer | swara")
+            delivery.notify(stories.HELP)
             return
         if code == 202:
-            delivery.notify("Topic queued. A preview will follow when your Reel is ready.")
+            delivery.notify(f"Queued · {lookup(key)['edit']} edit. A private video preview will follow.")
     elif text.startswith("/"):
         delivery.notify("Use /week for the IST calendar, /draft TOPIC for a script or /status for recent Reels.\n"
-                        "Use /script to schedule your own script and part.\n"
+                        "Use /story TOPIC | comic, /styles for edit choices or /script for exact dialogue.\n"
                         "Send a topic in Hindi or English:\n"
                         "/reel How does Wi-Fi work?\nOptional: | 30 | explainer | swara")
 
@@ -1033,8 +1108,7 @@ class Handler(BaseHTTPRequestHandler):
             if LIVE and self.path == "/script-release":
                 return self.reply(*timed_release("script-%"))
             if LIVE and self.path == "/expire":
-                dispatch()
-                return self.reply(200, {})
+                return self.reply(*hourly())
             if LIVE and self.path == "/review-test":
                 return self.reply(*review_test(data["id"]))
             if LIVE and self.path == "/telegram":
@@ -1065,8 +1139,11 @@ def recover():
         for name in ("series_no","part","scheduled_at"):
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+        db.execute("CREATE TABLE IF NOT EXISTS next_edit(id INTEGER PRIMARY KEY,edit TEXT)")
         if "script" not in columns:
             db.execute("ALTER TABLE jobs ADD COLUMN script TEXT")
+        if "edit" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN edit TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS series(number INTEGER PRIMARY KEY, script TEXT NOT NULL)")
         advance.setup(db)
         interrupted = db.execute("UPDATE jobs SET status='interrupted' WHERE status='rendering' RETURNING id").fetchall()

@@ -48,6 +48,15 @@ def character(g, base, female, t, speaking, mouth, turn, gesture, cloth):
     skin = "#d98358" if female else "#f2a06a"
     shade = "#b84f40" if female else "#d96750"
     hair = "#301d37" if female else "#321e28"
+    look=getattr(g,"look",0)
+    variant=0
+    if look:
+        code=look >> (12 if female else 0)
+        variant=1+code%5
+        skin=("#bd6544","#f2a469","#95543b","#ee9351","#d38054")[(code//5)%5]
+        hair=("#251c26","#603324","#993f2a","#462342","#201937")[(code//25)%5]
+        cloth=("#187960","#c23d49","#eabb27","#742ab0","#0c5499","#ca456f")[(code//125)%6]
+    glasses=(not female) if not look else variant in (2,4)
     ball, ring, box = g.ball, g.ring, g.box
     side = 1 if female else -1
     nod = sin(5*t)*.036 + (.035*sin(12*t) if speaking else .02)
@@ -65,7 +74,7 @@ def character(g, base, female, t, speaking, mouth, turn, gesture, cloth):
         for i in range(3):
             ball(body, (0,-.69-i*.201,.438), .041, GOLD)
     h = body @ pose(0,.386,0, rx=nod+.025, ry=turn, rz=.055*sin(t*2.63)+side*.028)
-    if female:
+    if female and variant not in (1,3):
         ball(h,(0,.01,-.285),(.816,.90,.625),hair)
         for s in (-1,1):
             ball(h@pose(s*.572,-.307,-.22,rz=s*.19),(0,0,0),(.266,.56,.31),hair)
@@ -81,7 +90,24 @@ def character(g, base, female, t, speaking, mouth, turn, gesture, cloth):
     # Overlapping swept locks; rooted behind the forehead.
     for s in (-1,1):
         ball(h@pose(s*.607,.29,.103,rz=s*.28),(0,0,0),(.129,.341,.198),hair)
-    if female:
+    if variant==1:
+        ball(h,(0,.541,.044),(.755,.424,.666),cloth)
+        ball(h,(0,.431,.544),(.711,.059,.411),cloth)
+        ball(h,(0,.63,.656),.085,GOLD)
+    elif variant==2:
+        for i in range(7):
+            ball(h,(-.618+i*.201,.493+.18*sin(i*.54),.31),(.187,.222,.204),hair)
+    elif variant==3:
+        for s in (-1,1):
+            ball(h,(s*.688,.041,-.025),(.177,.257,.245),cloth)
+            ball(h,(s*.793,.041,.041),(.078,.168,.178),GOLD)
+        ring(h,(0,.083,-.076),.717,.064,cloth)
+        ball(h,(0,.565,.238),(.654,.248,.326),hair)
+    elif variant==4:
+        ball(h,(0,.651,.029),(.748,.392,.648),cloth)
+        ball(h,(0,.462,.059),(.761,.149,.669),cloth)
+        ball(h,(0,.988,0),.15,WHITE)
+    elif female:
         for s in (-1,1):
             ball(h@pose(s*.353,.492,.302,rz=-s*.627),(0,0,0),(.426,.215,.254),hair)
         for x in (.407,.52):
@@ -103,9 +129,9 @@ def character(g, base, female, t, speaking, mouth, turn, gesture, cloth):
         brow = .225+.027*sin(6*t+s) + (.028 if speaking else 0)
         ball(eye@pose(0,brow,-.024,rz=-s*.13+nod),(0,0,0),(.121,.033,.04),HAIR)
         ball(h@pose(s*.419,-.165,.482,ry=s*.63,rx=.21),(0,0,0),(.103,.055,.024),shade,.2)
-        if not female:
+        if glasses:
             ring(eye,(0,0,.101),.205,.021,DARK)
-    if not female:
+    if glasses:
         ball(h,(0,.028,.68),(.082,.021,.019),DARK)
     ball(h,(0,-.116,.61),(.085,.078,.081),skin)
     lips = h @ pose(0,-.266,.581,rx=.36)

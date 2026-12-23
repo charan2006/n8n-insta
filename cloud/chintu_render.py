@@ -26,6 +26,8 @@ RATE = 48000
 def take(folder, line, index):
     role, dialogue, _ = line
     voice, rate, pitch = {
+        "narrator_m": ("hi-IN-MadhurNeural", "+5%", "-5Hz"),
+        "narrator_f": ("hi-IN-SwaraNeural", "+4%", "+1Hz"),
         "chintu": ("hi-IN-MadhurNeural", "+7%", ["+18Hz", "+13Hz", "+25Hz", "+10Hz", "+17Hz", "+12Hz"][index%6]),
         "teacher": ("hi-IN-SwaraNeural", "-5%", "-13Hz"),
         "bot": ("hi-IN-SwaraNeural", "+4%", "+22Hz"),

@@ -2,15 +2,16 @@
 import json
 import re
 from datetime import datetime, timedelta
+import stories
 
 
 HELP = """Send one part per message. Times are IST.
-/script 2/7 | tomorrow 5:15 PM | Deadline Panic
+/script 2/7 | tomorrow 5:15 PM | Deadline Panic | comic
 Chintu: Did you finish my assignment?
 Bot: Yes. I also submitted my name.
 
 Use a part number like 2 or 2/7. Enter today, tomorrow or YYYY-MM-DD and a time (17:15 or 5:15 PM). Allow time to render and approve before the slot.
-Use an English title and up to 90 spoken words in English or Hindi. Speaker labels are optional; plain text is read by Chintu. Append | English translation to a Hindi line to set its subtitle yourself."""
+The last field is optional; see /styles. Use an English title and up to 90 spoken words in English or Hindi. Speaker labels select voices. Append | English translation to set the subtitle yourself."""
 
 
 def slot(text, now):
@@ -42,6 +43,9 @@ def english(text):
 def parse(text, now):
     header, _, body = text.partition("\n")
     fields = [s.strip() for s in header[len("/script"):].split("|")]
+    edit = fields.pop().lower() if len(fields)==4 else None
+    if edit is not None and edit not in stories.STYLES:
+        raise ValueError("Unknown editing style. See /styles.")
     if len(fields)!=3 or not body.strip():
         raise ValueError("Include a part, time, title and script.")
     part, when, title = fields
@@ -54,7 +58,7 @@ def parse(text, now):
         if not row.strip():
             continue
         spoken, sep, sub = row.strip().partition("|")
-        speaker = re.match(r"(chintu|bot|teacher)\s*:\s*", spoken, re.I)
+        speaker = re.match(r"(chintu|bot|teacher|narrator)\s*:\s*", spoken, re.I)
         role = speaker[1].lower() if speaker else "chintu"
         spoken = spoken[speaker.end() if speaker else 0:].strip()
         if not re.search(r"[a-zA-Z0-9\u0900-\u097f]",spoken) or any(len(w)>38 for w in spoken.split()):
@@ -69,7 +73,7 @@ def parse(text, now):
         lines.append([role,spoken,sub.strip() if sep else None])
     if len(lines)>14 or sum(len(line.split()) for _,line,_ in lines)>90:
         raise ValueError("Split this into shorter parts (90 words, 14 short lines each).")
-    return dict(topic=f"Part {part} · {title}", part=int(part.split("/")[0]),
+    return dict(topic=f"Part {part} · {title}", part=int(part.split("/")[0]),edit=edit,
                 scheduled_at=slot(when,now), duration=25,
                 script=json.dumps(dict(part=part,title=title,lines=lines),ensure_ascii=False))
 
